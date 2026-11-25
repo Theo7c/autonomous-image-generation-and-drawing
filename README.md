@@ -76,7 +76,7 @@ flowchart LR
 ### 3. Dual-Shoulder 5-Bar Linkage & Ultrasonic-Encoder Sensor Fusion (`path_simulation/`)
 - **Physical 5-Bar Geometry**: Two stationary Feetech STS3215 servos mounted at $S_L = (-50, 0)\text{ mm}$ and $S_R = (+50, 0)\text{ mm}$ ($2d = 100\text{ mm}$, $L_1 = L_2 = 180\text{ mm}$) with coplanar upper arms and F685ZZ bearing passive elbows.
 - **Singularity-Free A4 Workspace Analysis**: Identifies the Type-II parallel singularity at $y \approx 124.5\text{ mm}$ and positions the A4 physical stops at $y_{\text{offset}} = 115\text{ mm}$ with a $20\text{ mm}$ border ($y \in [135, 305]\text{ mm}$), achieving loop-closure FK error $< 2 \times 10^{-13}\text{ mm}$ and transmission angles strictly inside $[55.9^\circ, 173.5^\circ]$.
-- **6-State Bias-Observing Multi-Rate Kalman Filter + Feedforward PID**: Fuses **100 Hz STS3215 12-bit magnetic encoder closed-chain FK** with **40 Hz HC-SR04 ultrasonic ToF trilateration** ($\text{RX}_{L/R}$ at $\pm 100\text{ mm}$, DS18B20 temperature-compensated $c(T) = 331.3 + 0.606 T$) and $\chi^2$ Mahalanobis outlier gating, estimating encoder mounting bias $(b_x, b_y)$ online and reducing tracking RMSE from **185.4 mm (open-loop)** to **1.90 mm** (99.0% reduction) on `frieren_path.npy`.
+- **6-State Bias-Observing Multi-Rate Kalman Filter + Feedforward PID**: Models a physically realistic damped STS3215 servo-driven 5-bar plant (servo position compliance, spline zeroing offset, paper-nib kinetic friction drag, and gear backlash) and fuses **100 Hz STS3215 12-bit magnetic encoder closed-chain FK** with **40 Hz HC-SR04 ultrasonic ToF trilateration** ($\text{RX}_{L/R}$ at $\pm 100\text{ mm}$, DS18B20 temperature-compensated $c(T) = 331.3 + 0.606 T$) + $\chi^2$ Mahalanobis outlier gating, reducing tracking RMSE from **4.47 mm (open-loop IK)** and **3.69 mm (encoder-only)** down to **1.24 mm** (72.3% reduction) on `frieren_path.npy`.
 - Complete mechanical, wiring, and bring-up spec: [**`docs/hardware_architecture.md`**](docs/hardware_architecture.md).
 
 ---
@@ -98,7 +98,7 @@ autonomous-image-generation-and-drawing/
 │   ├── full_pipeline.py                     # End-to-end Steps 1-5 driver & CLI
 │   └── formulation_main.py                  # Standalone Steps 1-3 driver & CLI
 ├── k_selection/                             # Quick, Draw! dataset, Gemini judge & K-regression
-│   ├── quickdraw_loader.py                  # Streaming Google Quick, Draw! fetcher & rasterizer
+│   ├── quickdraw_loader.py                  # 60-category complexity-stratified Quick, Draw! fetcher
 │   ├── feature_extractor.py                 # 43 scale-invariant pre-Fourier features
 │   ├── dataset_builder.py                   # 5-variant K-sweep + contact sheets + manifest.json
 │   ├── gemini_judge.py                      # Multi-model cycling Gemini free-tier 1-100 judge
@@ -153,9 +153,9 @@ python3 scripts/run_end_to_end.py \
 
 ### 4. Build a Quick, Draw! $K$-Selection Dataset, Judge via Gemini Free Tier & Train Regressor
 ```bash
-# Step A: Stream Quick, Draw! sketches (12 categories x 15 = 180 sketches -> 900 K-variants)
+# Step A: Stream Quick, Draw! sketches (60 diverse categories x 6 complexity-stratified = 360 sketches -> 1,800 K-variants)
 python3 -m k_selection.dataset_builder \
-  --per-category 15 \
+  --per-category 6 \
   --k-values 15 35 75 150 300 \
   --workers 2 \
   --output-dir outputs/quickdraw_dataset

@@ -57,7 +57,7 @@ def _save_clean_curve_png(
     coords_xy: np.ndarray,
     save_path: Path,
     line_width: float = 2.0,
-    dpi: int = 180,
+    dpi: int = 120,
 ) -> None:
     """Saves a crisp, borderless black-on-white PNG of a 2D trajectory."""
     save_path.parent.mkdir(parents=True, exist_ok=True)
@@ -88,7 +88,7 @@ def _save_contact_sheet(
     n_panels = 2 + len(variants)
     ncols = min(4, n_panels)
     nrows = int(np.ceil(n_panels / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(3.6 * ncols, 3.8 * nrows), facecolor="white")
+    fig, axes = plt.subplots(nrows, ncols, figsize=(3.4 * ncols, 3.6 * nrows), facecolor="white")
     axes_flat = np.atleast_1d(axes).ravel()
 
     # Panel 0: Original sketch
@@ -121,7 +121,7 @@ def _save_contact_sheet(
     fig.suptitle(title, fontsize=12, fontweight="bold", y=0.99)
     plt.tight_layout(rect=[0, 0, 1, 0.95])
     save_path.parent.mkdir(parents=True, exist_ok=True)
-    plt.savefig(save_path, dpi=160, facecolor="white")
+    plt.savefig(save_path, dpi=120, facecolor="white")
     plt.close(fig)
 
 
@@ -461,13 +461,13 @@ def _build_cli() -> argparse.ArgumentParser:
         "--categories",
         nargs="+",
         default=DEFAULT_CATEGORIES,
-        help="Quick, Draw! category names (default: all 12 diverse categories).",
+        help="Quick, Draw! category names (default: all 60 diverse categories).",
     )
     parser.add_argument(
         "--per-category",
         type=int,
-        default=15,
-        help="Number of recognized sketches to fetch per Quick, Draw! category (default: 15).",
+        default=6,
+        help="Complexity-stratified sketches to fetch per Quick, Draw! category (default: 6 -> 360 total).",
     )
     parser.add_argument(
         "--local-dir",

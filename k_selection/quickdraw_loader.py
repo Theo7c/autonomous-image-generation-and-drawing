@@ -19,26 +19,41 @@ import requests
 
 QUICKDRAW_BASE_URL = "https://storage.googleapis.com/quickdraw_dataset/full/simplified"
 
-# 12 geometrically diverse categories covering curves, spikes, loops,
-# straight lines, and multi-component fine detail.
+# 60 verified diverse Quick, Draw! categories spanning 6 geometric families:
+# organic silhouettes, spiky/high-curvature, architecture/straight lines,
+# multi-component vehicles/detail, tools/instruments, and animals/flora.
 DEFAULT_CATEGORIES: list[str] = [
-    "cat",
-    "bicycle",
-    "flower",
-    "hedgehog",
-    "bridge",
-    "guitar",
-    "fish",
-    "house",
-    "butterfly",
-    "tree",
-    "eyeglasses",
-    "sailboat",
+    # Organic curves & silhouettes
+    "apple", "cloud", "pear", "banana", "whale",
+    "mushroom", "dolphin", "penguin", "duck", "snail",
+    # Spiky & high-curvature
+    "hedgehog", "cactus", "crown", "star", "pineapple",
+    "snowflake", "lightning", "crab", "spider", "dragon",
+    # Architecture & straight lines
+    "house", "castle", "bridge", "lighthouse", "windmill",
+    "skyscraper", "tent", "barn", "church", "The Eiffel Tower",
+    # Multi-component & vehicles
+    "bicycle", "eyeglasses", "butterfly", "sailboat", "helicopter",
+    "airplane", "train", "tractor", "bus", "hot air balloon",
+    # Instruments & tools
+    "guitar", "violin", "piano", "scissors", "key",
+    "umbrella", "hammer", "camera", "clock", "fish",
+    # Animals & flora
+    "cat", "dog", "horse", "elephant", "giraffe",
+    "owl", "flamingo", "octopus", "tree", "flower",
 ]
 
 
 def _slugify(category: str) -> str:
     return category.strip().lower().replace(" ", "_")
+
+
+def _sketch_complexity_key(rec: dict) -> tuple[int, int]:
+    """Returns `(num_strokes, total_points)` for complexity-stratified sampling."""
+    drawing = rec.get("drawing", [])
+    n_strokes = len(drawing)
+    n_pts = sum(len(s[0]) for s in drawing if len(s) >= 2)
+    return (n_strokes, n_pts)
 
 
 def fetch_quickdraw_category(
@@ -48,22 +63,28 @@ def fetch_quickdraw_category(
     recognized_only: bool = True,
     min_strokes: int = 1,
     max_strokes: int | None = None,
+    diverse_sample: bool = True,
+    pool_multiplier: int = 20,
     timeout: float = 30.0,
 ) -> list[dict]:
     """
-    Streams up to `count` sketches for `category` from the Google Quick, Draw!
-    simplified NDJSON bucket and caches the subset locally.
+    Streams sketches for `category` from the Google Quick, Draw! simplified
+    NDJSON bucket and caches the subset locally.
 
-    Streaming stops as soon as `count` matching records are collected, avoiding
-    downloading full ~100 MB category dumps.
+    When `diverse_sample=True`, scans a lightweight pool (`max(count * pool_multiplier, 120)`
+    recognized records, typically <100 KB) and selects `count` sketches evenly
+    stratified by `(num_strokes, total_points)` so even sketches within the same
+    category span simple to complex drawings rather than near-duplicates.
 
     Args:
-        category: Quick, Draw! category name (e.g. 'cat', 'bicycle', 'Eiffel Tower').
-        count: Number of sketches to collect.
+        category: Quick, Draw! category name (e.g. 'cat', 'bicycle', 'The Eiffel Tower').
+        count: Number of sketches to return.
         cache_dir: Directory for local `.ndjson` cache files.
         recognized_only: Keep only sketches recognized by Google's classifier.
         min_strokes: Minimum stroke count filter (drops empty/degenerate sketches).
         max_strokes: Optional maximum stroke count filter.
+        diverse_sample: If True, stratify across stroke-complexity quantiles.
+        pool_multiplier: Candidate pool factor when `diverse_sample=True`.
         timeout: HTTP timeout in seconds.
 
     Returns:
@@ -74,6 +95,7 @@ def fetch_quickdraw_category(
     slug = _slugify(category)
     cache_file = cache_root / f"{slug}.ndjson"
 
+    target_pool = max(count * pool_multiplier, 120) if (diverse_sample and count > 1) else count
     records: list[dict] = []
     seen_ids: set[str] = set()
 
@@ -101,29 +123,38 @@ def fetch_quickdraw_category(
                 if _matches(rec):
                     records.append(rec)
                     seen_ids.add(key_id)
-                if len(records) >= count:
-                    return records[:count]
-
-    # 2. Stream remaining records directly from Google Cloud Storage
-    url = f"{QUICKDRAW_BASE_URL}/{quote(category.strip())}.ndjson"
-    with requests.get(url, stream=True, timeout=timeout) as resp:
-        resp.raise_for_status()
-        with open(cache_file, "a", encoding="utf-8") as out_f:
-            for raw_line in resp.iter_lines(decode_unicode=True):
-                if not raw_line:
-                    continue
-                rec = json.loads(raw_line)
-                key_id = str(rec.get("key_id", len(records)))
-                if key_id in seen_ids:
-                    continue
-                if _matches(rec):
-                    out_f.write(json.dumps(rec) + "\n")
-                    records.append(rec)
-                    seen_ids.add(key_id)
-                if len(records) >= count:
+                if len(records) >= target_pool:
                     break
 
-    return records[:count]
+    # 2. Stream remaining records directly from Google Cloud Storage if pool is smaller than needed
+    if len(records) < target_pool:
+        url = f"{QUICKDRAW_BASE_URL}/{quote(category.strip())}.ndjson"
+        with requests.get(url, stream=True, timeout=timeout) as resp:
+            resp.raise_for_status()
+            with open(cache_file, "a", encoding="utf-8") as out_f:
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if not raw_line:
+                        continue
+                    rec = json.loads(raw_line)
+                    key_id = str(rec.get("key_id", len(records)))
+                    if key_id in seen_ids:
+                        continue
+                    if _matches(rec):
+                        out_f.write(json.dumps(rec) + "\n")
+                        records.append(rec)
+                        seen_ids.add(key_id)
+                    if len(records) >= target_pool:
+                        break
+
+    if not diverse_sample or len(records) <= count:
+        return records[:count]
+
+    # Stratify evenly from the 5th to 95th complexity percentile (avoids extreme outliers)
+    records_sorted = sorted(records, key=_sketch_complexity_key)
+    lo = int(0.05 * (len(records_sorted) - 1))
+    hi = int(0.95 * (len(records_sorted) - 1))
+    pick_idxs = np.unique(np.round(np.linspace(lo, hi, count)).astype(int))
+    return [records_sorted[int(i)] for i in pick_idxs]
 
 
 def render_quickdraw_sketch(
