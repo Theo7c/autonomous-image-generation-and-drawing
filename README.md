@@ -76,7 +76,7 @@ flowchart LR
 ### 3. Dual-Shoulder 5-Bar Linkage & Ultrasonic-Encoder Sensor Fusion (`path_simulation/`)
 - **Physical 5-Bar Geometry**: Two stationary Feetech STS3215 servos mounted at $S_L = (-50, 0)\text{ mm}$ and $S_R = (+50, 0)\text{ mm}$ ($2d = 100\text{ mm}$, $L_1 = L_2 = 180\text{ mm}$) with coplanar upper arms and F685ZZ bearing passive elbows.
 - **Singularity-Free A4 Workspace Analysis**: Identifies the Type-II parallel singularity at $y \approx 124.5\text{ mm}$ and positions the A4 physical stops at $y_{\text{offset}} = 115\text{ mm}$ with a $20\text{ mm}$ border ($y \in [135, 305]\text{ mm}$), achieving loop-closure FK error $< 2 \times 10^{-13}\text{ mm}$ and transmission angles strictly inside $[55.9^\circ, 173.5^\circ]$.
-- **6-State Bias-Observing Multi-Rate Kalman Filter + Feedforward PID**: Fuses **100 Hz STS3215 12-bit magnetic encoder closed-chain FK** with **40 Hz HC-SR04 ultrasonic ToF trilateration** ($\text{RX}_{L/R}$ at $\pm 100\text{ mm}$, DS18B20 temperature-compensated $c(T) = 331.3 + 0.606 T$) and $\chi^2$ Mahalanobis outlier gating, estimating encoder mounting bias $(b_x, b_y)$ online and reducing tracking RMSE from **186.3 mm (open-loop)** to **3.20 mm** on `frieren_path.npy`.
+- **6-State Bias-Observing Multi-Rate Kalman Filter + Feedforward PID**: Fuses **100 Hz STS3215 12-bit magnetic encoder closed-chain FK** with **40 Hz HC-SR04 ultrasonic ToF trilateration** ($\text{RX}_{L/R}$ at $\pm 100\text{ mm}$, DS18B20 temperature-compensated $c(T) = 331.3 + 0.606 T$) and $\chi^2$ Mahalanobis outlier gating, estimating encoder mounting bias $(b_x, b_y)$ online and reducing tracking RMSE from **185.4 mm (open-loop)** to **1.90 mm** (99.0% reduction) on `frieren_path.npy`.
 - Complete mechanical, wiring, and bring-up spec: [**`docs/hardware_architecture.md`**](docs/hardware_architecture.md).
 
 ---
@@ -101,7 +101,7 @@ autonomous-image-generation-and-drawing/
 │   ├── quickdraw_loader.py                  # Streaming Google Quick, Draw! fetcher & rasterizer
 │   ├── feature_extractor.py                 # 43 scale-invariant pre-Fourier features
 │   ├── dataset_builder.py                   # 5-variant K-sweep + contact sheets + manifest.json
-│   ├── gemini_judge.py                      # Rate-limited Gemini free-tier 1-100 multimodal judge
+│   ├── gemini_judge.py                      # Multi-model cycling Gemini free-tier 1-100 judge
 │   └── train_k_regressor.py                 # GroupKFold score-surface & direct best-K training
 ├── path_simulation/                         # Dual-shoulder 5-bar robotics & ROS 2 simulation
 │   ├── ik_solver.py                         # 5-bar elbow-outward IK, shoulder-only FK & STS3215 ticks
@@ -153,18 +153,19 @@ python3 scripts/run_end_to_end.py \
 
 ### 4. Build a Quick, Draw! $K$-Selection Dataset, Judge via Gemini Free Tier & Train Regressor
 ```bash
-# Step A: Stream Quick, Draw! sketches, extract 43 pre-Fourier features, and sweep 5 K variants
+# Step A: Stream Quick, Draw! sketches (12 categories x 15 = 180 sketches -> 900 K-variants)
 python3 -m k_selection.dataset_builder \
-  --categories cat bicycle flower hedgehog bridge guitar fish house \
-  --per-category 10 \
+  --per-category 15 \
   --k-values 15 35 75 150 300 \
+  --workers 2 \
   --output-dir outputs/quickdraw_dataset
 
-# Step B: Score all 5 randomized A-E variants per sketch on a 1-100 scale via Gemini free-tier API
+# Step B: Score all 5 randomized A-E variants per sketch on a 1-100 scale,
+# cycling round-robin across free-tier Gemini models with automatic 429 failover
 export GEMINI_API_KEY="your-google-ai-studio-key"
 python3 -m k_selection.gemini_judge \
   --manifest outputs/quickdraw_dataset/manifest.json \
-  --model gemini-2.5-flash \
+  --models gemini-2.5-flash gemini-2.5-flash-lite gemini-2.0-flash \
   --rpm 10
 
 # (Tip: add --dry-run to test payload assembly & schema mapping without spending API quota)

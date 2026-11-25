@@ -290,6 +290,25 @@ def process_single_sketch(
     }
 
 
+def _worker_process_item(task: dict) -> tuple[str, str, dict | None, str | None]:
+    """Top-level multiprocessing worker for `build_k_sweep_dataset`."""
+    try:
+        res = process_single_sketch(
+            image_path=task["image_path"],
+            sketch_id=task["sketch_id"],
+            category=task["category"],
+            sketch_out_dir=task["sketch_dir"],
+            k_values=task["k_list"],
+            n_samples=task["n_samples"],
+            save_npy=task["save_npy"],
+            input_stroke_width=float(task["stroke_width"]),
+            target_stroke_width=float(task["stroke_width"]),
+        )
+        return task["sketch_id"], task["category"], res, None
+    except Exception as exc:
+        return task["sketch_id"], task["category"], None, str(exc)
+
+
 def build_k_sweep_dataset(
     output_dir: str | Path,
     categories: list[str] | None = None,
@@ -301,6 +320,7 @@ def build_k_sweep_dataset(
     canvas_size: int = 512,
     stroke_width: int = 6,
     save_npy: bool = False,
+    workers: int = 1,
 ) -> dict[str, Path]:
     """
     Builds a full Quick, Draw! (or local raster) pre-Fourier feature and
@@ -309,6 +329,8 @@ def build_k_sweep_dataset(
     Returns:
         Dict mapping 'features_csv', 'k_variants_csv', and 'manifest_json' to paths.
     """
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     k_list = [int(k) for k in k_values]
@@ -319,7 +341,7 @@ def build_k_sweep_dataset(
     else:
         cats = categories if categories else DEFAULT_CATEGORIES
         for cat in cats:
-            print(f"\nFetching {per_category} recognized Quick, Draw! sketches for '{cat}'...")
+            print(f"Fetching {per_category} recognized Quick, Draw! sketches for '{cat}'...")
             records = fetch_quickdraw_category(
                 category=cat,
                 count=per_category,
@@ -346,34 +368,60 @@ def build_k_sweep_dataset(
                     "sketch_dir": str(sketch_dir),
                 })
 
+    tasks = [
+        {
+            "sketch_id": item["sketch_id"],
+            "category": item["category"],
+            "image_path": item["image_path"],
+            "sketch_dir": str(item.get("sketch_dir", out_root / item["category"] / item["sketch_id"])),
+            "k_list": k_list,
+            "n_samples": n_samples,
+            "save_npy": save_npy,
+            "stroke_width": stroke_width,
+        }
+        for item in work_items
+    ]
+
+    results_by_id: dict[str, dict] = {}
+    failures: list[dict] = []
+
+    if int(workers) > 1 and len(tasks) > 1:
+        print(f"\nProcessing {len(tasks)} sketches in parallel ({workers} workers)...")
+        with ProcessPoolExecutor(max_workers=int(workers)) as pool:
+            fut_map = {pool.submit(_worker_process_item, t): t for t in tasks}
+            done_count = 0
+            for fut in as_completed(fut_map):
+                done_count += 1
+                sid, cat, res, err = fut.result()
+                if err is not None:
+                    print(f"[{done_count}/{len(tasks)}] [WARN] Skipped {sid}: {err}")
+                    failures.append({"sketch_id": sid, "category": cat, "error": err})
+                else:
+                    results_by_id[sid] = res
+                    if done_count % 10 == 0 or done_count == len(tasks):
+                        print(f"[{done_count}/{len(tasks)}] Completed {sid} ({cat})")
+    else:
+        for i, task in enumerate(tasks, start=1):
+            sid = task["sketch_id"]
+            cat = task["category"]
+            print(f"\n[{i}/{len(tasks)}] Processing {sid} ({cat})...")
+            _, _, res, err = _worker_process_item(task)
+            if err is not None:
+                print(f"  [WARN] Skipped {sid}: {err}")
+                failures.append({"sketch_id": sid, "category": cat, "error": err})
+            else:
+                results_by_id[sid] = res
+
+    # Preserve deterministic input ordering
     feature_rows: list[dict] = []
     variant_rows: list[dict] = []
     manifest_entries: list[dict] = []
-    failures: list[dict] = []
-
-    for i, item in enumerate(work_items, start=1):
-        sketch_id = item["sketch_id"]
-        category = item["category"]
-        sketch_dir = Path(item.get("sketch_dir", out_root / category / sketch_id))
-        print(f"\n[{i}/{len(work_items)}] Processing {sketch_id} ({category})...")
-        try:
-            result = process_single_sketch(
-                image_path=item["image_path"],
-                sketch_id=sketch_id,
-                category=category,
-                sketch_out_dir=sketch_dir,
-                k_values=k_list,
-                n_samples=n_samples,
-                save_npy=save_npy,
-                input_stroke_width=float(stroke_width),
-                target_stroke_width=float(stroke_width),
-            )
-            feature_rows.append(result["feature_row"])
-            variant_rows.extend(result["variant_rows"])
-            manifest_entries.append(result["manifest_entry"])
-        except Exception as exc:
-            print(f"  [WARN] Skipped {sketch_id}: {exc}")
-            failures.append({"sketch_id": sketch_id, "category": category, "error": str(exc)})
+    for task in tasks:
+        res = results_by_id.get(task["sketch_id"])
+        if res is not None:
+            feature_rows.append(res["feature_row"])
+            variant_rows.extend(res["variant_rows"])
+            manifest_entries.append(res["manifest_entry"])
 
     features_csv = out_root / "features.csv"
     k_variants_csv = out_root / "k_variants.csv"
@@ -394,7 +442,7 @@ def build_k_sweep_dataset(
             indent=2,
         )
 
-    print(f"\nDataset build complete: {len(manifest_entries)} sketches, {len(variant_rows)} K variants.")
+    print(f"\nDataset build complete: {len(manifest_entries)} sketches, {len(variant_rows)} K variants ({len(failures)} skipped).")
     print(f"  Features CSV  : {features_csv}")
     print(f"  K-Variants CSV: {k_variants_csv}")
     print(f"  Manifest JSON : {manifest_json}")
@@ -412,14 +460,14 @@ def _build_cli() -> argparse.ArgumentParser:
     parser.add_argument(
         "--categories",
         nargs="+",
-        default=DEFAULT_CATEGORIES[:5],
-        help="Quick, Draw! category names (ignored when --local-dir is provided).",
+        default=DEFAULT_CATEGORIES,
+        help="Quick, Draw! category names (default: all 12 diverse categories).",
     )
     parser.add_argument(
         "--per-category",
         type=int,
-        default=3,
-        help="Number of recognized sketches to fetch per Quick, Draw! category.",
+        default=15,
+        help="Number of recognized sketches to fetch per Quick, Draw! category (default: 15).",
     )
     parser.add_argument(
         "--local-dir",
@@ -441,9 +489,15 @@ def _build_cli() -> argparse.ArgumentParser:
         help="Uniform resampling point count N (default: 10000).",
     )
     parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of parallel worker processes (default: 1).",
+    )
+    parser.add_argument(
         "--output-dir",
         type=str,
-        default="outputs/k_sweep_dataset",
+        default="outputs/quickdraw_dataset",
         help="Output directory for PNGs, CSVs, and manifest.json.",
     )
     parser.add_argument(
@@ -471,4 +525,5 @@ if __name__ == "__main__":
         n_samples=args.n_samples,
         cache_dir=args.cache_dir,
         save_npy=args.save_npy,
+        workers=args.workers,
     )

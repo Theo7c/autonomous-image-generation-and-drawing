@@ -353,7 +353,7 @@ def find_k_percentiles(
     original_z: np.ndarray,
     n_points: int = 5,
     max_k: int = 500,
-    num_curve_samples: int = 40,
+    num_curve_samples: int = 24,
 ) -> dict[str, list[float] | list[int]]:
     """
     Evaluates the Accuracy and Smoothness curves over [1, max_k] and computes

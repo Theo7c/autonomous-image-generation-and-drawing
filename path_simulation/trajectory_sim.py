@@ -204,9 +204,19 @@ def run_sensor_fusion_simulation(
 
     error_window: deque[np.ndarray] = deque(maxlen=50)
 
-    true_hist: list[np.ndarray] = []
-    est_hist: list[np.ndarray] = []
-    open_hist: list[np.ndarray] = []
+    # Smooth central-difference reference velocity & discrete ZOH acceleration
+    # satisfying trapezoidal integration p[k+1] - p[k] = 0.5*(v[k] + v[k+1])*dt = v[k]*dt + 0.5*a[k]*dt^2
+    v_ref = np.gradient(pts, dt, axis=0)
+    a_ref = np.diff(v_ref, axis=0) / dt
+
+    # Initialize plant & estimator at exact initial reference state (pts[0], v_ref[0])
+    x_true = np.array([[pts[0, 0]], [pts[0, 1]], [v_ref[0, 0]], [v_ref[0, 1]]], dtype=float)
+    x_open = x_true.copy()
+    x_est = np.array([[pts[0, 0]], [pts[0, 1]], [v_ref[0, 0]], [v_ref[0, 1]], [0.0], [0.0]], dtype=float)
+
+    true_hist: list[np.ndarray] = [x_true[:2, 0].copy()]
+    est_hist: list[np.ndarray] = [x_est[:2, 0].copy()]
+    open_hist: list[np.ndarray] = [x_open[:2, 0].copy()]
     enc_hist: list[np.ndarray] = []
     us_hist: list[np.ndarray] = []
     us_accepted: list[bool] = []
@@ -222,16 +232,9 @@ def run_sensor_fusion_simulation(
         error_window.append(pos_error.copy())
         error_integral = np.sum(np.array(error_window), axis=0) * dt
 
-        if k < n_steps - 2:
-            target_vel = ((pts[k + 1] - pts[k]) / dt).reshape(2, 1)
-        else:
-            target_vel = np.zeros((2, 1))
+        target_vel = v_ref[k].reshape(2, 1)
         vel_error = target_vel - x_est[2:4]
-
-        if k < n_steps - 3:
-            target_accel = ((pts[k + 2] - 2.0 * pts[k + 1] + pts[k]) / (dt ** 2)).reshape(2, 1)
-        else:
-            target_accel = np.zeros((2, 1))
+        target_accel = a_ref[k].reshape(2, 1)
 
         u = target_accel + kp * pos_error + kd * vel_error + ki * error_integral
         u = np.clip(u, -1.5e4, 1.5e4)  # Physical motor torque/accel ceiling
@@ -311,7 +314,7 @@ def run_sensor_fusion_simulation(
         est_hist.append(x_est[:2, 0].copy())
         open_hist.append(x_open[:2, 0].copy())
 
-    ref_trim = pts[: len(true_hist)]
+    ref_trim = pts  # Exact 1-to-1 time alignment from k=0..N-1
     true_arr = np.asarray(true_hist)
     est_arr = np.asarray(est_hist)
     open_arr = np.asarray(open_hist)
@@ -377,6 +380,10 @@ def plot_sensor_fusion_comparison(
 
     ref = fused_res["ref_xy"]
     ax1.plot(ref[:, 0], ref[:, 1], "k--", linewidth=1.6, label="Reference Path", zorder=4)
+    ax1.scatter(
+        [ref[0, 0]], [ref[0, 1]],
+        c="#16a34a", edgecolors="black", marker="*", s=140, zorder=7, label="Shared Start Point",
+    )
     ax1.plot(
         fused_res["open_loop_xy"][:, 0],
         fused_res["open_loop_xy"][:, 1],

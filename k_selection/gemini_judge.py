@@ -34,6 +34,12 @@ import requests
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_MODEL = "gemini-2.5-flash"
+# Free-tier multimodal Gemini models to cycle across to maximize combined RPM/RPD quota
+DEFAULT_FREE_MODELS: list[str] = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
 OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
@@ -214,42 +220,38 @@ def parse_judge_response(
     return rows, summary
 
 
-def _call_gemini_api(
+class _RateLimitError(RuntimeError):
+    """Raised when a specific Gemini model hits HTTP 429/503 quota limits."""
+
+
+def _call_gemini_api_once(
     payload: dict,
     api_key: str,
     model: str = DEFAULT_MODEL,
-    max_retries: int = 5,
     timeout: float = 90.0,
 ) -> str:
-    """Calls Gemini REST `generateContent` with exponential backoff on 429/503."""
+    """Single Gemini REST `generateContent` attempt; raises `_RateLimitError` on 429/503."""
     url = f"{GEMINI_API_BASE}/{model}:generateContent"
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
     }
+    resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    if resp.status_code == 200:
+        body = resp.json()
+        candidates = body.get("candidates", [])
+        if not candidates:
+            raise RuntimeError(f"Gemini ({model}) returned no candidates: {body}")
+        parts = candidates[0].get("content", {}).get("parts", [])
+        text = "".join(p.get("text", "") for p in parts).strip()
+        if not text:
+            raise RuntimeError(f"Gemini ({model}) returned empty text payload: {body}")
+        return text
 
-    for attempt in range(max_retries):
-        resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
-        if resp.status_code == 200:
-            body = resp.json()
-            candidates = body.get("candidates", [])
-            if not candidates:
-                raise RuntimeError(f"Gemini returned no candidates: {body}")
-            parts = candidates[0].get("content", {}).get("parts", [])
-            text = "".join(p.get("text", "") for p in parts).strip()
-            if not text:
-                raise RuntimeError(f"Gemini returned empty text payload: {body}")
-            return text
+    if resp.status_code in (429, 500, 503):
+        raise _RateLimitError(f"HTTP {resp.status_code} on {model}: {resp.text[:250]}")
 
-        if resp.status_code in (429, 500, 503) and attempt < max_retries - 1:
-            wait_s = min(60.0, (2 ** attempt) * 4.0)
-            print(f"  [Rate limit / transient {resp.status_code}] Sleeping {wait_s:.1f}s before retry...")
-            time.sleep(wait_s)
-            continue
-
-        raise RuntimeError(f"Gemini API error HTTP {resp.status_code}: {resp.text[:400]}")
-
-    raise RuntimeError("Exceeded max_retries calling Gemini API.")
+    raise RuntimeError(f"Gemini API error HTTP {resp.status_code} on {model}: {resp.text[:400]}")
 
 
 def _simulate_dry_run_response(slot_candidates: list[tuple[str, dict]]) -> str:
@@ -272,16 +274,19 @@ def _simulate_dry_run_response(slot_candidates: list[tuple[str, dict]]) -> str:
 def judge_dataset_with_gemini(
     manifest_path: str | Path,
     output_dir: str | Path | None = None,
-    model: str = DEFAULT_MODEL,
+    model: str | None = None,
+    models: list[str] | None = None,
     api_key: str | None = None,
-    rpm: float = 10.0,
+    rpm_per_model: float = 10.0,
+    rpm: float | None = None,
     max_sketches: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, Path]:
     """
     Iterates through all sketches in `manifest.json`, evaluates each sketch's
-    5 K-reconstructions with Gemini (1-100 scale), checkpoints incrementally,
-    and writes `ai_scores.csv` and `ai_best_k.csv`.
+    5 K-reconstructions with Gemini (1-100 scale), cycling round-robin across
+    `models` with per-model RPM pacing and automatic 429 cooldown failover.
+    Checkpoints incrementally and writes `ai_scores.csv` and `ai_best_k.csv`.
     """
     manifest_file = Path(manifest_path)
     with open(manifest_file, "r", encoding="utf-8") as f:
@@ -292,6 +297,16 @@ def judge_dataset_with_gemini(
     scores_csv = out_root / "ai_scores.csv"
     best_k_csv = out_root / "ai_best_k.csv"
     checkpoint_jsonl = out_root / "gemini_checkpoint.jsonl"
+
+    if models:
+        model_pool = list(models)
+    elif model:
+        model_pool = [model]
+    else:
+        model_pool = list(DEFAULT_FREE_MODELS)
+
+    effective_rpm = float(rpm if rpm is not None else rpm_per_model)
+    min_interval_s = 60.0 / max(effective_rpm, 0.1) if not dry_run else 0.0
 
     resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
     if not dry_run and not resolved_key:
@@ -320,8 +335,10 @@ def judge_dataset_with_gemini(
     if max_sketches is not None:
         sketches = sketches[:max_sketches]
 
-    min_interval_s = 60.0 / max(rpm, 0.1) if not dry_run else 0.0
-    last_call_t = 0.0
+    # Per-model rate-limit timestamps and cooldown timers
+    last_call_by_model: dict[str, float] = {m: 0.0 for m in model_pool}
+    cooldown_until: dict[str, float] = {m: 0.0 for m in model_pool}
+    rr_cursor = 0
 
     for idx, entry in enumerate(sketches, start=1):
         sketch_id = entry["sketch_id"]
@@ -337,25 +354,58 @@ def judge_dataset_with_gemini(
             category=category,
         )
 
-        # Respect free-tier RPM limit
-        if not dry_run and last_call_t > 0.0:
-            elapsed = time.monotonic() - last_call_t
-            if elapsed < min_interval_s:
-                time.sleep(min_interval_s - elapsed)
+        chosen_model = model_pool[rr_cursor % len(model_pool)]
+        rr_cursor += 1
 
-        print(f"[{idx}/{len(sketches)}] Judging {sketch_id} ({category}) via {model}{'[DRY-RUN]' if dry_run else ''}...")
         if dry_run:
+            print(f"[{idx}/{len(sketches)}] Judging {sketch_id} ({category}) via {chosen_model}[DRY-RUN]...")
             raw_text = _simulate_dry_run_response(slot_candidates)
+            used_model = f"{chosen_model}-dry-run"
         else:
-            last_call_t = time.monotonic()
-            raw_text = _call_gemini_api(payload, api_key=resolved_key, model=model)
+            raw_text = ""
+            used_model = chosen_model
+            for attempt in range(max(6, len(model_pool) * 3)):
+                now = time.monotonic()
+                # Pick next model in round-robin order that is not on cooldown
+                ordered = [
+                    model_pool[(rr_cursor - 1 + offset) % len(model_pool)]
+                    for offset in range(len(model_pool))
+                ]
+                ready_models = [m for m in ordered if cooldown_until[m] <= now]
+                if not ready_models:
+                    soonest = min(ordered, key=lambda m: cooldown_until[m])
+                    sleep_s = max(0.5, cooldown_until[soonest] - now)
+                    print(f"  [All models cooling down] Sleeping {sleep_s:.1f}s for {soonest}...")
+                    time.sleep(sleep_s)
+                    cand_model = soonest
+                else:
+                    cand_model = ready_models[0]
+
+                # Per-model RPM spacing
+                if last_call_by_model[cand_model] > 0.0:
+                    elapsed = time.monotonic() - last_call_by_model[cand_model]
+                    if elapsed < min_interval_s:
+                        time.sleep(min_interval_s - elapsed)
+
+                print(f"[{idx}/{len(sketches)}] Judging {sketch_id} ({category}) via {cand_model}...")
+                last_call_by_model[cand_model] = time.monotonic()
+                try:
+                    raw_text = _call_gemini_api_once(payload, api_key=resolved_key, model=cand_model)
+                    used_model = cand_model
+                    break
+                except _RateLimitError as exc:
+                    cooldown_s = min(90.0, 15.0 * (2 ** min(attempt, 3)))
+                    cooldown_until[cand_model] = time.monotonic() + cooldown_s
+                    print(f"  [Failover] {exc} -> cooling {cand_model} for {cooldown_s:.0f}s, switching model...")
+            else:
+                raise RuntimeError(f"All models failed/rate-limited while judging {sketch_id}.")
 
         score_rows, summary_row = parse_judge_response(
             raw_json_text=raw_text,
             sketch_id=sketch_id,
             category=category,
             slot_candidates=slot_candidates,
-            model_name=f"{model}-dry-run" if dry_run else model,
+            model_name=used_model,
         )
 
         with open(checkpoint_jsonl, "a", encoding="utf-8") as ck_f:
@@ -394,15 +444,16 @@ def _build_cli() -> argparse.ArgumentParser:
         help="Directory for ai_scores.csv, ai_best_k.csv, and checkpoint (defaults to manifest folder).",
     )
     parser.add_argument(
-        "--model",
-        default=DEFAULT_MODEL,
-        help=f"Gemini model ID (default: {DEFAULT_MODEL}).",
+        "--models",
+        nargs="+",
+        default=DEFAULT_FREE_MODELS,
+        help=f"One or more Gemini free-tier models to cycle round-robin (default: {' '.join(DEFAULT_FREE_MODELS)}).",
     )
     parser.add_argument(
         "--rpm",
         type=float,
         default=10.0,
-        help="Max requests per minute to stay within free-tier rate limits (default: 10).",
+        help="Max requests per minute PER MODEL to stay within free-tier quotas (default: 10).",
     )
     parser.add_argument(
         "--max-sketches",
@@ -423,8 +474,8 @@ if __name__ == "__main__":
     judge_dataset_with_gemini(
         manifest_path=args.manifest,
         output_dir=args.output_dir,
-        model=args.model,
-        rpm=args.rpm,
+        models=args.models,
+        rpm_per_model=args.rpm,
         max_sketches=args.max_sketches,
         dry_run=args.dry_run,
     )
