@@ -7,27 +7,37 @@ Bridging, and Chinese Postman Eulerian Route Mapping).
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 
 import networkx as nx
 import numpy as np
 
-from double_mst import double_mst_bridging, plot_bridged_graph
-from graph_formulation import build_graph_from_image
-from route_mapping import (
-    chinese_postman,
-    compute_total_turn_angle,
-    plot_eulerised_graph,
-    plot_original_graph,
-    plot_route,
-)
+try:
+    from .double_mst import double_mst_bridging, plot_bridged_graph
+    from .graph_formulation import build_graph_from_image
+    from .route_mapping import (
+        chinese_postman,
+        compute_total_turn_angle,
+        plot_eulerised_graph,
+        plot_original_graph,
+        plot_route,
+    )
+except ImportError:
+    from double_mst import double_mst_bridging, plot_bridged_graph
+    from graph_formulation import build_graph_from_image
+    from route_mapping import (
+        chinese_postman,
+        compute_total_turn_angle,
+        plot_eulerised_graph,
+        plot_original_graph,
+        plot_route,
+    )
 
 # ==============================================================================
 # CONFIGURATION & PARAMETERS (ALIGNED WITH REPORT SECTION 2)
 # ==============================================================================
-IMAGE_PATH              = "images/Sunflower/Sunflower.png"
-OUTPUT_DIR              = "images/Sunflower"
 SAVE_POLYLINE           = True
 
 # Step 1: Binarisation, Decimation & Topological Refinement (Section 2.1)
@@ -62,10 +72,14 @@ SAVE_EULERISED_GRAPH    = True
 SAVE_EULER_ROUTE        = True
 
 
-def run_pipeline() -> None:
+def run_pipeline(
+    image_path: str | Path,
+    output_dir: str | Path = "outputs/formulation",
+) -> dict:
     """Executes Steps 1-3 and saves borderless diagnostic plots and polyline."""
-    stem = Path(IMAGE_PATH).stem
-    out_dir = Path(OUTPUT_DIR) / stem
+    image_path = Path(image_path)
+    stem = image_path.stem
+    out_dir = Path(output_dir) / stem
     os.makedirs(out_dir, exist_ok=True)
     print(f"Saving outputs to: '{out_dir}/'")
 
@@ -75,7 +89,7 @@ def run_pipeline() -> None:
     print("=" * 65)
     skel_path = str(out_dir / f"{stem}_01_skeleton.png") if SAVE_SKELETON_IMAGE else None
     base_graph, _, canvas_diag, _ = build_graph_from_image(
-        image_path=IMAGE_PATH,
+        image_path=str(image_path),
         input_stroke_width=INPUT_STROKE_WIDTH,
         target_stroke_width=TARGET_STROKE_WIDTH,
         binarise_thresh=BINARISE_THRESH,
@@ -88,7 +102,7 @@ def run_pipeline() -> None:
     )
     print(f"Base graph extracted: {base_graph.number_of_nodes()} nodes, {base_graph.number_of_edges()} edges")
     if base_graph.number_of_nodes() == 0 or base_graph.number_of_edges() == 0:
-        raise ValueError("Extracted graph is empty. Verify IMAGE_PATH and BINARISE_THRESH.")
+        raise ValueError("Extracted graph is empty. Verify image_path and BINARISE_THRESH.")
 
     if SAVE_ORIGINAL_GRAPH:
         plot_original_graph(base_graph, save_path=str(out_dir / f"{stem}_02_original_graph.png"))
@@ -145,6 +159,12 @@ def run_pipeline() -> None:
     if SAVE_EULER_ROUTE:
         plot_route(euler_graph, route, save_path=str(out_dir / f"{stem}_05_euler_route.png"))
 
+    return cpp_results
+
 
 if __name__ == "__main__":
-    run_pipeline()
+    parser = argparse.ArgumentParser(description="Run Steps 1-3 (graph extraction, bridging, CPP tour).")
+    parser.add_argument("image_path", help="Path to input raster sketch.")
+    parser.add_argument("-o", "--output-dir", default="outputs/formulation", help="Output directory.")
+    cli_args = parser.parse_args()
+    run_pipeline(cli_args.image_path, cli_args.output_dir)

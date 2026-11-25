@@ -1,2 +1,212 @@
-# autonomous-image-generation-and-drawing
-Entire pipeline, combining multiple projects to draw any image using a simple robot.
+# Autonomous One-Line Drawing Generation & Dual-Shoulder 5-Bar Drawing Robot
+
+An end-to-end computational geometry, machine learning, and robotics pipeline that converts arbitrary sketches into smooth, unbroken single-line trajectories and executes them on a **2-DOF Dual-Shoulder 5-Bar Planar Parallel Drawing Robot** localized by **100 Hz magnetic encoder forward kinematics + 40 Hz ultrasonic Time-of-Flight (ToF) trilateration**.
+
+Built upon university research ([*Continuous Line Drawing via Graph Routing, Fourier Descriptors, and Aesthetic Optimisation*](docs/continuous_line_drawing_report.pdf)) and extended with automated Google Quick, Draw! dataset generation, Gemini multimodal aesthetic scoring for ML-driven Fourier cutoff selection, and full closed-loop 5-bar robotics simulation & ROS 2 / RViz2 integration.
+
+<p align="center">
+  <img src="docs/assets/five_bar_snapshot.png" width="46%" alt="Dual-Shoulder 5-Bar Robot Linkage & Ultrasonic ToF Rays" />
+  <img src="docs/assets/sensor_fusion_benchmark.png" width="52%" alt="6-State Multi-Rate Kalman Filter + PID Sensor Fusion Benchmark" />
+</p>
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph In["1. Sketch Input"]
+        A1["Local Raster Sketch\n(PNG / JPG)"]
+        A2["Google Quick, Draw!\n(Streaming NDJSON)"]
+    end
+
+    subgraph Gen["2. One-Line Generation (path_generation/)"]
+        B1["Step 1: Binarise, Lee Thinning,\nRutovitz CN, RDP & Prune"]
+        B2["Step 2: Sharp-Corner Split &\nDouble MST Bridging"]
+        B3["Step 3: Chinese Postman &\nMin-Angle Fleury Euler Tour"]
+        B4["Step 4-5: Uniform Resample (N=10k),\nDFT Truncation (K) & Metrics"]
+        B1 --> B2 --> B3 --> B4
+    end
+
+    subgraph ML["3. ML K-Selection (k_selection/)"]
+        C1["Pre-Fourier Feature Extraction\n(43 topological, geometric\n& spectral descriptors)"]
+        C2["5-Variant K-Sweep\n(K = 15, 35, 75, 150, 300\n+ Percentile Anchors)"]
+        C3["Gemini Free-Tier Judge\n(Randomized A-E,\n1-100 Quality Scores)"]
+        C4["Regression Model\n(Score Surface f(X,K)->1..100\n& Direct Best-K)"]
+        C1 --> C3
+        C2 --> C3 --> C4
+    end
+
+    subgraph Rob["4. 5-Bar Robot & Sensor Fusion (path_simulation/)"]
+        D1["Singularity-Free A4 Mapping\n& Dual-Shoulder 5-Bar IK/FK"]
+        D2["6-State Bias-Observing KF + PID\n100 Hz STS3215 Encoder FK +\n40 Hz HC-SR04 Ultrasonic ToF"]
+        D3["Pure-Python Animator (GIF/PNG)\n& ROS 2 Jazzy + RViz2 Launch"]
+        D1 --> D2 --> D3
+    end
+
+    A1 --> B1
+    A2 --> B1
+    B3 --> C1
+    B3 --> C2
+    B4 --> D1
+    C4 -.->|Predicted K*| B4
+```
+
+---
+
+## Key Technical Highlights
+
+### 1. Graph-Theoretic & Fourier One-Line Generation (`path_generation/`)
+- **Medial-Axis Vectorisation**: Scale-invariant binarisation, Lee's topology-preserving thinning, Rutovitz crossing-number ($X(p)$) junction/endpoint clustering, Ramer–Douglas–Peucker decimation ($\varepsilon = 0.001 D$), close-junction contraction, and whisker pruning.
+- **Parity-Aware Double MST Bridging**: Sharp-corner ($\ge 65^\circ$) and long-edge ($L_{\max} = 0.05 D$) subdivision followed by two-pass Kruskal MST with dynamic degree-parity and crossing penalties, plus exact T-join parity and cycle pruning.
+- **Continuous Routing & DFT Smoothing**: Chinese Postman minimum-weight matching (Edmonds' blossom algorithm) + modified minimum-deflection Fleury Eulerian circuit, uniformly resampled ($N = 10{,}000$) into complex coordinates $z_n = x_n + i y_n$ and smoothed via symmetric low-pass DFT truncation.
+- **Quantitative Evaluation**: $O(N \log N)$ `cKDTree` normalised two-way Hausdorff accuracy ($d_{\text{norm}} \in [0, 1]$) and discrete interior turning-angle smoothness ($S \in [0, 1]$).
+- Full mathematical formulation & 42-participant survey evaluation: [**`docs/continuous_line_drawing_report.pdf`**](docs/continuous_line_drawing_report.pdf).
+
+### 2. Google Quick, Draw! Dataset, Gemini 1–100 VLM Judging & $K$-Regression (`k_selection/`)
+- **Zero-Bloat Quick, Draw! Streaming**: Streams recognized vector sketches directly from Google Cloud Storage simplified `.ndjson` endpoints (stopping after the requested count instead of downloading ~100 MB dumps) and rasterizes clean strokes.
+- **43 Pre-Fourier Features**: Extracts scale-invariant raster, base-graph ($C, |V|, |E|$, cyclomatic number, endpoints, junctions), subdivision/bridging (sharp-corner density, bridge ratio), Eulerian routing (tortuosity $L/D$, CPP doubling overhead, RMS/acute turning angles), and pre-truncation Parseval spectral energy features ($K_{90}, K_{95}, K_{99}$, spectral centroid & entropy).
+- **Anti-Bias Gemini Free-Tier Judge**: Evaluates 5 Fourier reconstructions alongside the original sketch in a single multimodal API call (`gemini-2.5-flash`), shuffling candidates into neutral slots `Option A–E`, enforcing strict JSON `1–100` scoring, RPM throttling, exponential backoff, and incremental checkpoint resume.
+- **Dual-Mode Regression Training**: Trains `Ridge`, `RandomForestRegressor`, and `GradientBoostingRegressor` in both **Quality-Score Response-Surface Mode** ($f(X_{\text{sketch}}, K) \to \text{score}_{1..100}$ with `GroupKFold` by `sketch_id`, selecting $K^* = \arg\max_K \hat{y}$) and **Direct Best-$K$ Mode**.
+
+<p align="center">
+  <img src="docs/assets/quickdraw_k_sweep_demo.png" width="88%" alt="Quick, Draw! Bicycle 5-Variant Fourier K-Sweep Contact Sheet" />
+</p>
+
+### 3. Dual-Shoulder 5-Bar Linkage & Ultrasonic-Encoder Sensor Fusion (`path_simulation/`)
+- **Physical 5-Bar Geometry**: Two stationary Feetech STS3215 servos mounted at $S_L = (-50, 0)\text{ mm}$ and $S_R = (+50, 0)\text{ mm}$ ($2d = 100\text{ mm}$, $L_1 = L_2 = 180\text{ mm}$) with coplanar upper arms and F685ZZ bearing passive elbows.
+- **Singularity-Free A4 Workspace Analysis**: Identifies the Type-II parallel singularity at $y \approx 124.5\text{ mm}$ and positions the A4 physical stops at $y_{\text{offset}} = 115\text{ mm}$ with a $20\text{ mm}$ border ($y \in [135, 305]\text{ mm}$), achieving loop-closure FK error $< 2 \times 10^{-13}\text{ mm}$ and transmission angles strictly inside $[55.9^\circ, 173.5^\circ]$.
+- **6-State Bias-Observing Multi-Rate Kalman Filter + Feedforward PID**: Fuses **100 Hz STS3215 12-bit magnetic encoder closed-chain FK** with **40 Hz HC-SR04 ultrasonic ToF trilateration** ($\text{RX}_{L/R}$ at $\pm 100\text{ mm}$, DS18B20 temperature-compensated $c(T) = 331.3 + 0.606 T$) and $\chi^2$ Mahalanobis outlier gating, estimating encoder mounting bias $(b_x, b_y)$ online and reducing tracking RMSE from **186.3 mm (open-loop)** to **3.20 mm** on `frieren_path.npy`.
+- Complete mechanical, wiring, and bring-up spec: [**`docs/hardware_architecture.md`**](docs/hardware_architecture.md).
+
+---
+
+## Repository Layout
+
+```text
+autonomous-image-generation-and-drawing/
+├── docs/
+│   ├── continuous_line_drawing_report.pdf   # Full 20-page MDM2 research report
+│   ├── hardware_architecture.md             # Dual-shoulder 5-bar BOM, wiring & bring-up spec
+│   └── assets/                              # Showcase figures embedded in README
+├── path_generation/                         # Core 5-step one-line vectorisation & Fourier package
+│   ├── graph_formulation.py                 # Step 1: Binarisation, Lee thinning, Rutovitz CN, RDP
+│   ├── double_mst.py                        # Step 2: Corner/edge split & Double MST bridging
+│   ├── route_mapping.py                     # Step 3: Chinese Postman & min-angle Fleury tour
+│   ├── fourier_reconstruction.py            # Step 4: Uniform N=10k resample, DFT & K-sweep helpers
+│   ├── metrics.py                           # Step 5: Normalised Hausdorff accuracy & smoothness
+│   ├── full_pipeline.py                     # End-to-end Steps 1-5 driver & CLI
+│   └── formulation_main.py                  # Standalone Steps 1-3 driver & CLI
+├── k_selection/                             # Quick, Draw! dataset, Gemini judge & K-regression
+│   ├── quickdraw_loader.py                  # Streaming Google Quick, Draw! fetcher & rasterizer
+│   ├── feature_extractor.py                 # 43 scale-invariant pre-Fourier features
+│   ├── dataset_builder.py                   # 5-variant K-sweep + contact sheets + manifest.json
+│   ├── gemini_judge.py                      # Rate-limited Gemini free-tier 1-100 multimodal judge
+│   └── train_k_regressor.py                 # GroupKFold score-surface & direct best-K training
+├── path_simulation/                         # Dual-shoulder 5-bar robotics & ROS 2 simulation
+│   ├── ik_solver.py                         # 5-bar elbow-outward IK, shoulder-only FK & STS3215 ticks
+│   ├── ultrasonic.py                        # DS18B20 speed-of-sound & HC-SR04 ToF trilateration
+│   ├── trajectory_sim.py                    # 6-state multi-rate KF + PID & sensor-fusion benchmark
+│   ├── visualizer.py                        # Pure-Python 5-bar snapshot PNG & animated GIF
+│   ├── robot_arm.urdf                       # Dual-shoulder 5-bar URDF with A4 sheet & RX mounts
+│   ├── arm_publisher.py                     # ROS 2 /joint_states, /pen_trail & /ultrasonic_rays node
+│   └── launch/display_robot.launch.py       # Single-command ROS 2 Jazzy + RViz2 launch file
+├── scripts/
+│   └── run_end_to_end.py                    # Unified CLI: Sketch -> One-Line -> 5-Bar IK -> Sim -> GIF
+├── data/
+│   ├── sample_paths/                        # frieren_path.npy, example_path.npy
+│   └── demo_k_sweep/                        # Curated 3-sketch demo of K-sweep outputs & CSV schema
+├── tests/                                   # Automated pytest suite (10 unit & integration tests)
+├── pyproject.toml
+└── requirements.txt
+```
+
+---
+
+## Quickstart
+
+### 1. Environment Setup
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 2. Run the Full Test Suite
+```bash
+pytest -v
+```
+
+### 3. Unified End-to-End Run (Sketch → One-Line → 5-Bar IK → Ultrasonic KF+PID → GIF)
+```bash
+# From a live Google Quick, Draw! sketch
+python3 scripts/run_end_to_end.py \
+  --quickdraw-category hedgehog --index 0 \
+  --k 75 \
+  --output-dir outputs/e2e_hedgehog
+
+# Or from a local PNG sketch (or existing .npy trajectory)
+python3 scripts/run_end_to_end.py \
+  --input-npy data/sample_paths/frieren_path.npy \
+  --output-dir outputs/e2e_frieren
+```
+
+### 4. Build a Quick, Draw! $K$-Selection Dataset, Judge via Gemini Free Tier & Train Regressor
+```bash
+# Step A: Stream Quick, Draw! sketches, extract 43 pre-Fourier features, and sweep 5 K variants
+python3 -m k_selection.dataset_builder \
+  --categories cat bicycle flower hedgehog bridge guitar fish house \
+  --per-category 10 \
+  --k-values 15 35 75 150 300 \
+  --output-dir outputs/quickdraw_dataset
+
+# Step B: Score all 5 randomized A-E variants per sketch on a 1-100 scale via Gemini free-tier API
+export GEMINI_API_KEY="your-google-ai-studio-key"
+python3 -m k_selection.gemini_judge \
+  --manifest outputs/quickdraw_dataset/manifest.json \
+  --model gemini-2.5-flash \
+  --rpm 10
+
+# (Tip: add --dry-run to test payload assembly & schema mapping without spending API quota)
+
+# Step C: Train 1-100 quality-score regressor (GroupKFold) to select K* = argmax_K f(X, K)
+python3 -m k_selection.train_k_regressor \
+  --features outputs/quickdraw_dataset/features.csv \
+  --ai-scores outputs/quickdraw_dataset/ai_scores.csv \
+  --mode score \
+  --output-dir outputs/k_regressor_model
+
+# Step D: Use the trained regressor directly in the end-to-end drawing pipeline
+python3 scripts/run_end_to_end.py \
+  --quickdraw-category cat --index 2 \
+  --k-model outputs/k_regressor_model/k_selector_score_random_forest.joblib \
+  --output-dir outputs/e2e_ml_cat
+```
+
+---
+
+## Interactive 3D RViz2 Visualization (WSL2 + ROS 2 Jazzy)
+
+For live 3D inspection of the dual-shoulder 5-bar linkage in **RViz2** on Windows:
+
+1. Open **WSL2 (Ubuntu 24.04 + WSLg)** with **ROS 2 Jazzy** installed and sourced:
+   ```bash
+   source /opt/ros/jazzy/setup.bash
+   ```
+2. Generate a dual-shoulder joint trajectory (`outputs/trajectory_angles.npy`):
+   ```bash
+   python3 -m path_simulation.ik_solver data/sample_paths/frieren_path.npy -o outputs/trajectory_angles.npy
+   ```
+3. Launch `robot_state_publisher`, `arm_publisher.py`, and `rviz2` in one command:
+   ```bash
+   ros2 launch path_simulation/launch/display_robot.launch.py \
+     trajectory_path:=outputs/trajectory_angles.npy
+   ```
+4. In RViz2, set **Fixed Frame** to `base_link`, add **RobotModel** (`/robot_description`), and add **Marker** displays for `/pen_trail` and `/ultrasonic_rays`.
+
+---
+
+## References & Documentation
+- **Research Report**: [Continuous Line Drawing via Graph Routing, Fourier Descriptors, and Aesthetic Optimisation (PDF)](docs/continuous_line_drawing_report.pdf)
+- **Hardware Spec**: [Dual-Shoulder 5-Bar Mechanical, Ultrasonic & Electronics Architecture](docs/hardware_architecture.md)
+- **License**: [MIT License](LICENSE)

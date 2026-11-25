@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autonomous-drawing-robot"
+version = "1.0.0"
+description = "End-to-end one-line drawing generation, ML Fourier K-selection, and dual-shoulder 5-bar ultrasonic-guided drawing robot simulation."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Theo Coates" },
+]
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.12",
+    "matplotlib>=3.8",
+    "networkx>=3.2",
+    "pillow>=10.0",
+    "scikit-image>=0.22",
+    "scikit-learn>=1.4",
+    "pandas>=2.2",
+    "requests>=2.31",
+    "joblib>=1.3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+genai = ["google-genai>=1.0"]
+
+[tool.setuptools.packages.find]
+include = ["path_generation*", "k_selection*", "path_simulation*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-v"
