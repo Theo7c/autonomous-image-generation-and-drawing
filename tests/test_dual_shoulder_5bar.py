@@ -107,15 +107,17 @@ def test_multi_rate_sensor_fusion_beats_open_loop_and_gates_outliers() -> None:
 
     zero_noise = run_sensor_fusion_simulation(
         circle,
-        sigma_process_mm_s2=0.0,
-        nib_friction_mm_s2=0.0,
+        servo_alpha=1.0,
         encoder_backlash_deg=0.0,
         encoder_bias_deg=(0.0, 0.0),
+        link_tolerance_mm=0.0,
+        nib_flex_mm=0.0,
+        vib_std_mm=0.0,
         sensor_mode="fused",
         seed=7,
     )
     assert np.allclose(zero_noise["open_loop_xy"][0], zero_noise["ref_xy"][0])
-    assert zero_noise["rmse_open_loop_mm"] < 0.5
+    assert zero_noise["rmse_open_loop_mm"] < 0.25
 
     fused = run_sensor_fusion_simulation(
         circle,
