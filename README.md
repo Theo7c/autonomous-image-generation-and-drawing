@@ -66,11 +66,15 @@ flowchart LR
 ### 2. Google Quick, Draw! Dataset, Gemini 1–100 VLM Judging & $K$-Regression (`k_selection/`)
 - **Zero-Bloat Quick, Draw! Streaming**: Streams recognized vector sketches directly from Google Cloud Storage simplified `.ndjson` endpoints (stopping after the requested count instead of downloading ~100 MB dumps) and rasterizes clean strokes.
 - **43 Pre-Fourier Features**: Extracts scale-invariant raster, base-graph ($C, |V|, |E|$, cyclomatic number, endpoints, junctions), subdivision/bridging (sharp-corner density, bridge ratio), Eulerian routing (tortuosity $L/D$, CPP doubling overhead, RMS/acute turning angles), and pre-truncation Parseval spectral energy features ($K_{90}, K_{95}, K_{99}$, spectral centroid & entropy).
-- **Anti-Bias Gemini Free-Tier Judge**: Evaluates 5 Fourier reconstructions alongside the original sketch in a single multimodal API call (`gemini-2.5-flash`), shuffling candidates into neutral slots `Option A–E`, enforcing strict JSON `1–100` scoring, RPM throttling, exponential backoff, and incremental checkpoint resume.
-- **Dual-Mode Regression Training**: Trains `Ridge`, `RandomForestRegressor`, and `GradientBoostingRegressor` in both **Quality-Score Response-Surface Mode** ($f(X_{\text{sketch}}, K) \to \text{score}_{1..100}$ with `GroupKFold` by `sketch_id`, selecting $K^* = \arg\max_K \hat{y}$) and **Direct Best-$K$ Mode**.
+- **Anti-Bias Gemini Judge (`k_selection/gemini_judge.py`)**: Evaluates 5 Fourier reconstructions alongside the original sketch in a single multimodal API call, cycling across calibrated Flash models (`gemini-3.8-flash` through `gemini-3.5-flash`, `±1.1 pt` mean cross-model agreement across 1,800 ratings), shuffling candidates into neutral slots `Option A–E`, enforcing strict JSON `1–100` scoring, `.env` loading, per-model RPM pacing, and incremental JSONL checkpoint resume.
+- **Trained Quality-Score Regressor (`data/k_selection_model/`)**: Trained on **360 diverse Quick, Draw! sketches (60 categories × 6 complexity strata = 1,800 Gemini ratings)** using 5-fold `GroupKFold` by `sketch_id`. The winning **Random Forest response-surface regressor** ($f(X_{\text{sketch}}, K) \to \text{score}_{1..100}$, selecting $K^* = \arg\max_K \hat{y}$) achieves **`CV R² = 0.448`** (`MAE = 6.41 / 100`), outperforms every fixed-$K$ baseline out-of-fold (**`66.08 / 100`** vs best fixed `K = 75` at `64.55 / 100` — a **`26.2%` regret reduction** toward the `70.38` Gemini oracle), and selects within `±1` $K$-bin on **`94.4%`** of unseen sketches (`51.1%` exact top-$K$ match).
 
 <p align="center">
   <img src="docs/assets/quickdraw_k_sweep_demo.png" width="88%" alt="Quick, Draw! Bicycle 5-Variant Fourier K-Sweep Contact Sheet" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/k_regression_results.png" width="96%" alt="Gemini 1-100 Multimodal Judging & Random Forest K-Selection Results (360 Sketches)" />
 </p>
 
 ### 3. Dual-Shoulder 5-Bar Linkage & Ultrasonic-Encoder Sensor Fusion (`path_simulation/`)
@@ -116,7 +120,8 @@ autonomous-image-generation-and-drawing/
 │   └── run_end_to_end.py                    # Unified CLI: Sketch -> One-Line -> 5-Bar IK -> Sim -> GIF
 ├── data/
 │   ├── sample_paths/                        # frieren_path.npy, example_path.npy
-│   └── demo_k_sweep/                        # Curated 3-sketch demo of K-sweep outputs & CSV schema
+│   ├── demo_k_sweep/                        # Curated 3-sketch demo of K-sweep outputs & CSV schema
+│   └── k_selection_model/                   # 360-sketch Gemini CSVs & pretrained RF K-selector (.joblib)
 ├── tests/                                   # Automated pytest suite (10 unit & integration tests)
 ├── pyproject.toml
 └── requirements.txt
@@ -140,10 +145,10 @@ pytest -v
 
 ### 3. Unified End-to-End Run (Sketch → One-Line → 5-Bar IK → Ultrasonic KF+PID → GIF)
 ```bash
-# From a live Google Quick, Draw! sketch
+# From a live Google Quick, Draw! sketch using the pretrained Gemini RF K-selector
 python3 scripts/run_end_to_end.py \
   --quickdraw-category hedgehog --index 0 \
-  --k 75 \
+  --k-model data/k_selection_model/k_selector_score_random_forest.joblib \
   --output-dir outputs/e2e_hedgehog
 
 # Or from a local PNG sketch (or existing .npy trajectory)
@@ -152,7 +157,7 @@ python3 scripts/run_end_to_end.py \
   --output-dir outputs/e2e_frieren
 ```
 
-### 4. Build a Quick, Draw! $K$-Selection Dataset, Judge via Gemini Free Tier & Train Regressor
+### 4. Build a Quick, Draw! $K$-Selection Dataset, Judge via Gemini & Retrain Regressor
 ```bash
 # Step A: Stream Quick, Draw! sketches (60 diverse categories x 6 complexity-stratified = 360 sketches -> 1,800 K-variants)
 python3 -m k_selection.dataset_builder \
@@ -161,13 +166,13 @@ python3 -m k_selection.dataset_builder \
   --workers 2 \
   --output-dir outputs/quickdraw_dataset
 
-# Step B: Score all 5 randomized A-E variants per sketch on a 1-100 scale,
-# cycling round-robin across free-tier Gemini models with automatic 429 failover
-export GEMINI_API_KEY="your-google-ai-studio-key"
+# Step B: Score all 5 randomized A-E variants per sketch on a 1-100 scale
+# (reads GEMINI_API_KEY from environment or gitignored .env; --parallel-models enforces 4 RPM per model)
 python3 -m k_selection.gemini_judge \
   --manifest outputs/quickdraw_dataset/manifest.json \
-  --models gemini-2.5-flash gemini-2.5-flash-lite gemini-2.0-flash \
-  --rpm 10
+  --models gemini-3.8-flash gemini-3.7-flash gemini-3.6-flash gemini-3.5-flash \
+  --rpm 4 \
+  --parallel-models
 
 # (Tip: add --dry-run to test payload assembly & schema mapping without spending API quota)
 
@@ -181,7 +186,7 @@ python3 -m k_selection.train_k_regressor \
 # Step D: Use the trained regressor directly in the end-to-end drawing pipeline
 python3 scripts/run_end_to_end.py \
   --quickdraw-category cat --index 2 \
-  --k-model outputs/k_regressor_model/k_selector_score_random_forest.joblib \
+  --k-model data/k_selection_model/k_selector_score_random_forest.joblib \
   --output-dir outputs/e2e_ml_cat
 ```
 

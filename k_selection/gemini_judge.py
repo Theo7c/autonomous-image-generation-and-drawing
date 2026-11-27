@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import random
+import threading
 import time
 
 import numpy as np
@@ -33,14 +36,31 @@ import pandas as pd
 import requests
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-DEFAULT_MODEL = "gemini-2.5-flash"
-# Free-tier multimodal Gemini models to cycle across to maximize combined RPM/RPD quota
+DEFAULT_MODEL = "gemini-3.8-flash"
+# Active multimodal Gemini Flash models to cycle across while staying strictly within free-tier per-model quotas
 DEFAULT_FREE_MODELS: list[str] = [
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
 ]
 OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def _load_api_key_from_dotenv(env_path: Path | None = None) -> str:
+    """Reads GEMINI_API_KEY from a local `.env` file without requiring python-dotenv."""
+    candidates = [env_path] if env_path is not None else [Path.cwd() / ".env", Path(__file__).resolve().parent.parent / ".env"]
+    for path in candidates:
+        if path is None or not path.exists():
+            continue
+        for raw_line in path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == "GEMINI_API_KEY":
+                return v.strip().strip('"').strip("'")
+    return ""
 
 
 def _encode_image_b64(image_path: str | Path) -> str:
@@ -277,9 +297,10 @@ def judge_dataset_with_gemini(
     model: str | None = None,
     models: list[str] | None = None,
     api_key: str | None = None,
-    rpm_per_model: float = 10.0,
+    rpm_per_model: float = 4.0,
     rpm: float | None = None,
     max_sketches: int | None = None,
+    parallel_models: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Path]:
     """
@@ -308,11 +329,11 @@ def judge_dataset_with_gemini(
     effective_rpm = float(rpm if rpm is not None else rpm_per_model)
     min_interval_s = 60.0 / max(effective_rpm, 0.1) if not dry_run else 0.0
 
-    resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip()
+    resolved_key = api_key or os.environ.get("GEMINI_API_KEY", "").strip() or _load_api_key_from_dotenv()
     if not dry_run and not resolved_key:
         raise EnvironmentError(
-            "GEMINI_API_KEY environment variable is not set. "
-            "Export your Google AI Studio free-tier key (`export GEMINI_API_KEY=...`) "
+            "GEMINI_API_KEY environment variable is not set (and not found in .env). "
+            "Set GEMINI_API_KEY in your environment or .env file, "
             "or run with `--dry-run` to test without API calls."
         )
 
@@ -329,99 +350,175 @@ def judge_dataset_with_gemini(
                 completed_ids.add(rec["summary"]["sketch_id"])
                 all_score_rows.extend(rec["scores"])
                 all_summary_rows.append(rec["summary"])
-        print(f"Resuming from checkpoint: {len(completed_ids)} sketches already judged.")
+        print(f"Resuming from checkpoint: {len(completed_ids)} sketches already judged.", flush=True)
 
     sketches = manifest.get("sketches", [])
     if max_sketches is not None:
         sketches = sketches[:max_sketches]
 
+    pending: list[tuple[int, dict]] = [
+        (idx, entry)
+        for idx, entry in enumerate(sketches, start=1)
+        if entry["sketch_id"] not in completed_ids
+    ]
+
+    if not pending:
+        pd.DataFrame(all_score_rows).to_csv(scores_csv, index=False)
+        pd.DataFrame(all_summary_rows).to_csv(best_k_csv, index=False)
+        print("All requested sketches already judged in checkpoint.", flush=True)
+        return {
+            "ai_scores_csv": scores_csv,
+            "ai_best_k_csv": best_k_csv,
+            "checkpoint_jsonl": checkpoint_jsonl,
+        }
+
     # Per-model rate-limit timestamps and cooldown timers
     last_call_by_model: dict[str, float] = {m: 0.0 for m in model_pool}
     cooldown_until: dict[str, float] = {m: 0.0 for m in model_pool}
-    rr_cursor = 0
+    io_lock = threading.Lock()
 
-    for idx, entry in enumerate(sketches, start=1):
-        sketch_id = entry["sketch_id"]
-        if sketch_id in completed_ids:
-            continue
+    def _record_result(score_rows: list[dict], summary_row: dict) -> None:
+        with io_lock:
+            with open(checkpoint_jsonl, "a", encoding="utf-8") as ck_f:
+                ck_f.write(json.dumps({"scores": score_rows, "summary": summary_row}) + "\n")
+            all_score_rows.extend(score_rows)
+            all_summary_rows.append(summary_row)
+            completed_ids.add(summary_row["sketch_id"])
+            print(
+                f"  -> [{len(completed_ids)}/{len(sketches)}] {summary_row['sketch_id']} "
+                f"({summary_row['model']}): Best K={summary_row['best_k']} "
+                f"(score={summary_row['best_score']:.0f}/100, weighted K={summary_row['score_weighted_k']:.1f})",
+                flush=True,
+            )
+            if len(completed_ids) % 20 == 0:
+                pd.DataFrame(all_score_rows).to_csv(scores_csv, index=False)
+                pd.DataFrame(all_summary_rows).to_csv(best_k_csv, index=False)
 
-        category = entry.get("category", "")
-        candidates = entry["candidates"]
-        slot_candidates = shuffle_candidates_for_sketch(sketch_id, candidates)
-        payload = build_judge_request_payload(
-            original_image_path=entry["original_image_path"],
-            slot_candidates=slot_candidates,
-            category=category,
-        )
+    if parallel_models and not dry_run and len(model_pool) > 1:
+        work_q: queue.Queue[tuple[int, dict]] = queue.Queue()
+        for item in pending:
+            work_q.put(item)
 
-        chosen_model = model_pool[rr_cursor % len(model_pool)]
-        rr_cursor += 1
-
-        if dry_run:
-            print(f"[{idx}/{len(sketches)}] Judging {sketch_id} ({category}) via {chosen_model}[DRY-RUN]...")
-            raw_text = _simulate_dry_run_response(slot_candidates)
-            used_model = f"{chosen_model}-dry-run"
-        else:
-            raw_text = ""
-            used_model = chosen_model
-            for attempt in range(max(6, len(model_pool) * 3)):
-                now = time.monotonic()
-                # Pick next model in round-robin order that is not on cooldown
-                ordered = [
-                    model_pool[(rr_cursor - 1 + offset) % len(model_pool)]
-                    for offset in range(len(model_pool))
-                ]
-                ready_models = [m for m in ordered if cooldown_until[m] <= now]
-                if not ready_models:
-                    soonest = min(ordered, key=lambda m: cooldown_until[m])
-                    sleep_s = max(0.5, cooldown_until[soonest] - now)
-                    print(f"  [All models cooling down] Sleeping {sleep_s:.1f}s for {soonest}...")
-                    time.sleep(sleep_s)
-                    cand_model = soonest
-                else:
-                    cand_model = ready_models[0]
-
-                # Per-model RPM spacing
-                if last_call_by_model[cand_model] > 0.0:
-                    elapsed = time.monotonic() - last_call_by_model[cand_model]
-                    if elapsed < min_interval_s:
-                        time.sleep(min_interval_s - elapsed)
-
-                print(f"[{idx}/{len(sketches)}] Judging {sketch_id} ({category}) via {cand_model}...")
-                last_call_by_model[cand_model] = time.monotonic()
+        def _model_worker(assigned_model: str, stagger_s: float) -> None:
+            if stagger_s > 0:
+                time.sleep(stagger_s)
+            last_t = 0.0
+            while True:
                 try:
-                    raw_text = _call_gemini_api_once(payload, api_key=resolved_key, model=cand_model)
-                    used_model = cand_model
-                    break
-                except _RateLimitError as exc:
-                    cooldown_s = min(90.0, 15.0 * (2 ** min(attempt, 3)))
-                    cooldown_until[cand_model] = time.monotonic() + cooldown_s
-                    print(f"  [Failover] {exc} -> cooling {cand_model} for {cooldown_s:.0f}s, switching model...")
+                    idx, entry = work_q.get_nowait()
+                except queue.Empty:
+                    return
+                sketch_id = entry["sketch_id"]
+                category = entry.get("category", "")
+                slot_candidates = shuffle_candidates_for_sketch(sketch_id, entry["candidates"])
+                payload = build_judge_request_payload(
+                    original_image_path=entry["original_image_path"],
+                    slot_candidates=slot_candidates,
+                    category=category,
+                )
+                raw_text = ""
+                for attempt in range(6):
+                    if last_t > 0.0:
+                        elapsed = time.monotonic() - last_t
+                        if elapsed < min_interval_s:
+                            time.sleep(min_interval_s - elapsed)
+                    last_t = time.monotonic()
+                    try:
+                        raw_text = _call_gemini_api_once(payload, api_key=resolved_key, model=assigned_model)
+                        break
+                    except _RateLimitError as exc:
+                        wait_s = min(90.0, 20.0 * (2 ** min(attempt, 2)))
+                        print(f"  [RateLimit] {assigned_model} on {sketch_id}: {exc} -> sleeping {wait_s:.0f}s", flush=True)
+                        time.sleep(wait_s)
+                else:
+                    raise RuntimeError(f"Model {assigned_model} exhausted retries on {sketch_id}.")
+
+                score_rows, summary_row = parse_judge_response(
+                    raw_json_text=raw_text,
+                    sketch_id=sketch_id,
+                    category=category,
+                    slot_candidates=slot_candidates,
+                    model_name=assigned_model,
+                )
+                _record_result(score_rows, summary_row)
+                work_q.task_done()
+
+        with ThreadPoolExecutor(max_workers=len(model_pool)) as pool:
+            futures = [
+                pool.submit(_model_worker, m, i * 0.6)
+                for i, m in enumerate(model_pool)
+            ]
+            for fut in as_completed(futures):
+                fut.result()
+    else:
+        rr_cursor = 0
+        for idx, entry in pending:
+            sketch_id = entry["sketch_id"]
+            category = entry.get("category", "")
+            candidates = entry["candidates"]
+            slot_candidates = shuffle_candidates_for_sketch(sketch_id, candidates)
+            payload = build_judge_request_payload(
+                original_image_path=entry["original_image_path"],
+                slot_candidates=slot_candidates,
+                category=category,
+            )
+
+            chosen_model = model_pool[rr_cursor % len(model_pool)]
+            rr_cursor += 1
+
+            if dry_run:
+                print(f"[{idx}/{len(sketches)}] Judging {sketch_id} ({category}) via {chosen_model}[DRY-RUN]...", flush=True)
+                raw_text = _simulate_dry_run_response(slot_candidates)
+                used_model = f"{chosen_model}-dry-run"
             else:
-                raise RuntimeError(f"All models failed/rate-limited while judging {sketch_id}.")
+                raw_text = ""
+                used_model = chosen_model
+                for attempt in range(max(6, len(model_pool) * 3)):
+                    now = time.monotonic()
+                    ordered = [
+                        model_pool[(rr_cursor - 1 + offset) % len(model_pool)]
+                        for offset in range(len(model_pool))
+                    ]
+                    ready_models = [m for m in ordered if cooldown_until[m] <= now]
+                    if not ready_models:
+                        soonest = min(ordered, key=lambda m: cooldown_until[m])
+                        sleep_s = max(0.5, cooldown_until[soonest] - now)
+                        print(f"  [All models cooling down] Sleeping {sleep_s:.1f}s for {soonest}...", flush=True)
+                        time.sleep(sleep_s)
+                        cand_model = soonest
+                    else:
+                        cand_model = ready_models[0]
 
-        score_rows, summary_row = parse_judge_response(
-            raw_json_text=raw_text,
-            sketch_id=sketch_id,
-            category=category,
-            slot_candidates=slot_candidates,
-            model_name=used_model,
-        )
+                    if last_call_by_model[cand_model] > 0.0:
+                        elapsed = time.monotonic() - last_call_by_model[cand_model]
+                        if elapsed < min_interval_s:
+                            time.sleep(min_interval_s - elapsed)
 
-        with open(checkpoint_jsonl, "a", encoding="utf-8") as ck_f:
-            ck_f.write(json.dumps({"scores": score_rows, "summary": summary_row}) + "\n")
+                    print(f"[{idx}/{len(sketches)}] Judging {sketch_id} ({category}) via {cand_model}...", flush=True)
+                    last_call_by_model[cand_model] = time.monotonic()
+                    try:
+                        raw_text = _call_gemini_api_once(payload, api_key=resolved_key, model=cand_model)
+                        used_model = cand_model
+                        break
+                    except _RateLimitError as exc:
+                        cooldown_s = min(90.0, 15.0 * (2 ** min(attempt, 3)))
+                        cooldown_until[cand_model] = time.monotonic() + cooldown_s
+                        print(f"  [Failover] {exc} -> cooling {cand_model} for {cooldown_s:.0f}s, switching model...", flush=True)
+                else:
+                    raise RuntimeError(f"All models failed/rate-limited while judging {sketch_id}.")
 
-        all_score_rows.extend(score_rows)
-        all_summary_rows.append(summary_row)
-        completed_ids.add(sketch_id)
-        print(
-            f"  -> Best K={summary_row['best_k']} (score={summary_row['best_score']:.0f}/100, "
-            f"weighted K={summary_row['score_weighted_k']:.1f})"
-        )
+            score_rows, summary_row = parse_judge_response(
+                raw_json_text=raw_text,
+                sketch_id=sketch_id,
+                category=category,
+                slot_candidates=slot_candidates,
+                model_name=used_model,
+            )
+            _record_result(score_rows, summary_row)
 
     pd.DataFrame(all_score_rows).to_csv(scores_csv, index=False)
     pd.DataFrame(all_summary_rows).to_csv(best_k_csv, index=False)
-    print(f"\nSaved Gemini scores to '{scores_csv}' and per-sketch best K to '{best_k_csv}'.")
+    print(f"\nSaved Gemini scores to '{scores_csv}' and per-sketch best K to '{best_k_csv}'.", flush=True)
     return {
         "ai_scores_csv": scores_csv,
         "ai_best_k_csv": best_k_csv,
@@ -431,7 +528,7 @@ def judge_dataset_with_gemini(
 
 def _build_cli() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Evaluate 5 Fourier K candidates per sketch on a 1-100 scale via Gemini free-tier API."
+        description="Evaluate 5 Fourier K candidates per sketch on a 1-100 scale via Gemini API."
     )
     parser.add_argument(
         "--manifest",
@@ -447,19 +544,24 @@ def _build_cli() -> argparse.ArgumentParser:
         "--models",
         nargs="+",
         default=DEFAULT_FREE_MODELS,
-        help=f"One or more Gemini free-tier models to cycle round-robin (default: {' '.join(DEFAULT_FREE_MODELS)}).",
+        help=f"One or more Gemini models to cycle across (default: {' '.join(DEFAULT_FREE_MODELS)}).",
     )
     parser.add_argument(
         "--rpm",
         type=float,
-        default=10.0,
-        help="Max requests per minute PER MODEL to stay within free-tier quotas (default: 10).",
+        default=4.0,
+        help="Max requests per minute PER MODEL to stay strictly within free-tier quotas (default: 4).",
     )
     parser.add_argument(
         "--max-sketches",
         type=int,
         default=None,
         help="Optional cap on number of sketches to judge in this run.",
+    )
+    parser.add_argument(
+        "--parallel-models",
+        action="store_true",
+        help="Run one worker thread per model in parallel, each strictly enforcing its own --rpm limit.",
     )
     parser.add_argument(
         "--dry-run",
@@ -477,5 +579,6 @@ if __name__ == "__main__":
         models=args.models,
         rpm_per_model=args.rpm,
         max_sketches=args.max_sketches,
+        parallel_models=args.parallel_models,
         dry_run=args.dry_run,
     )
