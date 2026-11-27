@@ -23,6 +23,7 @@ from launch_ros.actions import Node
 def generate_launch_description() -> LaunchDescription:
     sim_dir = Path(__file__).resolve().parent.parent
     urdf_path = sim_dir / "robot_arm.urdf"
+    rviz_config = sim_dir / "rviz" / "drawing_robot.rviz"
     publisher_script = sim_dir / "arm_publisher.py"
     robot_description = urdf_path.read_text(encoding="utf-8")
 
@@ -35,6 +36,16 @@ def generate_launch_description() -> LaunchDescription:
         "publish_rate_hz",
         default_value="50.0",
         description="Joint state streaming rate in Hz.",
+    )
+    delay_arg = DeclareLaunchArgument(
+        "start_delay_seconds",
+        default_value="2.0",
+        description="Warmup delay in seconds at the initial pose before drawing starts.",
+    )
+    hold_arg = DeclareLaunchArgument(
+        "hold_seconds",
+        default_value="2.5",
+        description="Seconds to hold the completed drawing before resetting.",
     )
 
     rsp_node = Node(
@@ -54,15 +65,23 @@ def generate_launch_description() -> LaunchDescription:
             ["trajectory_path:=", LaunchConfiguration("trajectory_path")],
             "-p",
             ["publish_rate_hz:=", LaunchConfiguration("publish_rate_hz")],
+            "-p",
+            ["start_delay_seconds:=", LaunchConfiguration("start_delay_seconds")],
+            "-p",
+            ["hold_seconds:=", LaunchConfiguration("hold_seconds")],
         ],
         output="screen",
     )
 
+    rviz_args = ["-d", str(rviz_config)] if rviz_config.exists() else []
     rviz_node = Node(
         package="rviz2",
         executable="rviz2",
         name="rviz2",
+        arguments=rviz_args,
         output="screen",
     )
 
-    return LaunchDescription([traj_arg, rate_arg, rsp_node, arm_pub_proc, rviz_node])
+    return LaunchDescription(
+        [traj_arg, rate_arg, delay_arg, hold_arg, rsp_node, arm_pub_proc, rviz_node]
+    )

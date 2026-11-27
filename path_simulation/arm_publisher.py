@@ -36,9 +36,13 @@ class PlanarArmPublisher(Node):
 
         self.declare_parameter("trajectory_path", "outputs/trajectory_angles.npy")
         self.declare_parameter("publish_rate_hz", 50.0)
+        self.declare_parameter("start_delay_seconds", 2.0)
+        self.declare_parameter("hold_seconds", 2.5)
 
         traj_path = Path(str(self.get_parameter("trajectory_path").value))
         rate_hz = float(self.get_parameter("publish_rate_hz").value)
+        start_delay_seconds = float(self.get_parameter("start_delay_seconds").value)
+        hold_seconds = float(self.get_parameter("hold_seconds").value)
 
         self.joint_pub = self.create_publisher(JointState, "/joint_states", 10)
         self.marker_pub = self.create_publisher(Marker, "/pen_trail", 10)
@@ -53,6 +57,10 @@ class PlanarArmPublisher(Node):
 
         self.trajectory = np.load(traj_path)
         self.num_points = len(self.trajectory)
+        self.start_delay_ticks = max(int(round(start_delay_seconds * max(rate_hz, 1.0))), 0)
+        self.start_delay_counter = 0
+        self.hold_ticks = max(int(round(hold_seconds * max(rate_hz, 1.0))), 0)
+        self.hold_counter = 0
         self.get_logger().info(
             f"Loaded dual-shoulder 5-bar trajectory '{traj_path}' ({self.num_points} waypoints)."
         )
@@ -82,8 +90,10 @@ class PlanarArmPublisher(Node):
         x_tip = D_HALF + L1 * np.cos(q[0]) + L2 * np.cos(q[0] + q[1])
         y_tip = L1 * np.sin(q[0]) + L2 * np.sin(q[0] + q[1])
 
-        tip_pt = Point(x=float(x_tip), y=float(y_tip), z=0.006)
-        self.trail_points.append(tip_pt)
+        in_warmup = self.start_delay_counter < self.start_delay_ticks
+        if not in_warmup and self.hold_counter == 0:
+            tip_pt = Point(x=float(x_tip), y=float(y_tip), z=0.0065)
+            self.trail_points.append(tip_pt)
 
         trail = Marker()
         trail.header.stamp = now
@@ -92,10 +102,10 @@ class PlanarArmPublisher(Node):
         trail.id = 0
         trail.type = Marker.LINE_STRIP
         trail.action = Marker.ADD
-        trail.scale.x = 0.002
-        trail.color.r = 0.1
-        trail.color.g = 0.1
-        trail.color.b = 0.1
+        trail.scale.x = 0.0022
+        trail.color.r = 0.08
+        trail.color.g = 0.08
+        trail.color.b = 0.12
         trail.color.a = 1.0
         trail.points = self.trail_points
         self.marker_pub.publish(trail)
@@ -122,9 +132,15 @@ class PlanarArmPublisher(Node):
         ]
         self.ray_pub.publish(rays)
 
-        self.idx += 1
-        if self.idx >= self.num_points:
+        if in_warmup:
+            self.start_delay_counter += 1
+        elif self.idx + 1 < self.num_points:
+            self.idx += 1
+        elif self.hold_counter < self.hold_ticks:
+            self.hold_counter += 1
+        else:
             self.idx = 0
+            self.hold_counter = 0
             self.trail_points.clear()
 
 

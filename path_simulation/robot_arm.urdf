@@ -15,18 +15,17 @@
     <color rgba="0.90 0.45 0.15 0.95"/>
   </material>
   <material name="joint_silver">
-    <color rgba="0.75 0.75 0.75 1.0"/>
+    <color rgba="0.78 0.80 0.84 1.0"/>
   </material>
   <material name="pen_red">
     <color rgba="0.88 0.12 0.12 1.0"/>
   </material>
   <material name="ultrasonic_green">
-    <color rgba="0.15 0.65 0.35 1.0"/>
+    <color rgba="0.15 0.68 0.36 1.0"/>
   </material>
 
-  <!-- Stationary Baseboard, A4 Paper Sheet, and Ultrasonic RX_L / RX_R Mounts -->
+  <!-- ==================== STATIONARY BASEBOARD ==================== -->
   <link name="base_link">
-    <!-- Rigid wooden/acrylic baseboard -->
     <visual>
       <origin xyz="0 0.165 0.002" rpy="0 0 0"/>
       <geometry>
@@ -34,41 +33,79 @@
       </geometry>
       <material name="base_slate"/>
     </visual>
-    <!-- A4 Landscape Paper (297 x 210 mm, offset forward y in [0.115, 0.325] m) -->
+  </link>
+
+  <!-- A4 Landscape Paper (297 x 210 mm, stops at y = 0.115 m -> center y = 0.220 m) -->
+  <joint name="a4_paper_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="a4_paper"/>
+    <origin xyz="0 0.220 0.0048" rpy="0 0 0"/>
+  </joint>
+  <link name="a4_paper">
     <visual>
-      <origin xyz="0 0.220 0.0045" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <box size="0.297 0.210 0.001"/>
       </geometry>
       <material name="paper_white"/>
     </visual>
-    <!-- Left Shoulder Servo Body (STS3215 ID 2 at x = -0.05 m) -->
+  </link>
+
+  <!-- Stationary STS3215 Servo Housings at x = +/- 0.05 m -->
+  <joint name="left_servo_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="left_servo_body"/>
+    <origin xyz="-0.05 0 0.010" rpy="0 0 0"/>
+  </joint>
+  <link name="left_servo_body">
     <visual>
-      <origin xyz="-0.05 0 0.010" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <cylinder radius="0.018" length="0.014"/>
       </geometry>
       <material name="joint_silver"/>
     </visual>
-    <!-- Right Shoulder Servo Body (STS3215 ID 1 at x = +0.05 m) -->
+  </link>
+
+  <joint name="right_servo_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="right_servo_body"/>
+    <origin xyz="0.05 0 0.010" rpy="0 0 0"/>
+  </joint>
+  <link name="right_servo_body">
     <visual>
-      <origin xyz="0.05 0 0.010" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <cylinder radius="0.018" length="0.014"/>
       </geometry>
       <material name="joint_silver"/>
     </visual>
-    <!-- Ultrasonic Receiver RX_L (HC-SR04 #1 at x = -0.10 m, y = 0) -->
+  </link>
+
+  <!-- Stationary HC-SR04 Ultrasonic Receivers RX_L (-0.10, 0) & RX_R (+0.10, 0) -->
+  <joint name="ultrasonic_rx_left_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="ultrasonic_rx_left"/>
+    <origin xyz="-0.10 0 0.014" rpy="0 0 0"/>
+  </joint>
+  <link name="ultrasonic_rx_left">
     <visual>
-      <origin xyz="-0.10 0 0.014" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <box size="0.022 0.014 0.020"/>
       </geometry>
       <material name="ultrasonic_green"/>
     </visual>
-    <!-- Ultrasonic Receiver RX_R (HC-SR04 #2 at x = +0.10 m, y = 0) -->
+  </link>
+
+  <joint name="ultrasonic_rx_right_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="ultrasonic_rx_right"/>
+    <origin xyz="0.10 0 0.014" rpy="0 0 0"/>
+  </joint>
+  <link name="ultrasonic_rx_right">
     <visual>
-      <origin xyz="0.10 0 0.014" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <box size="0.022 0.014 0.020"/>
       </geometry>
@@ -98,7 +135,7 @@
       <geometry>
         <cylinder radius="0.013" length="0.008"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_blue"/>
     </visual>
   </link>
 
@@ -123,11 +160,11 @@
       <geometry>
         <cylinder radius="0.011" length="0.014"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_blue"/>
     </visual>
   </link>
 
-  <!-- Shared Distal Pen Z-Compliance Carriage + Ultrasonic TX Capsule -->
+  <!-- Shared Distal Pen Z-Compliance Carriage -->
   <joint name="pen_tip_joint" type="fixed">
     <parent link="left_forearm"/>
     <child link="pen_tip"/>
@@ -135,17 +172,24 @@
   </joint>
 
   <link name="pen_tip">
-    <!-- Pen body -->
     <visual>
       <origin xyz="0 0 -0.010" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.007" length="0.028"/>
+        <cylinder radius="0.007" length="0.026"/>
       </geometry>
       <material name="pen_red"/>
     </visual>
-    <!-- Ultrasonic TX capsule mounted atop pen carriage -->
+  </link>
+
+  <!-- Desoldered HC-SR04 #0 Ultrasonic TX Capsule atop Pen Carriage -->
+  <joint name="ultrasonic_tx_joint" type="fixed">
+    <parent link="pen_tip"/>
+    <child link="ultrasonic_tx_capsule"/>
+    <origin xyz="0 0 0.010" rpy="0 0 0"/>
+  </joint>
+  <link name="ultrasonic_tx_capsule">
     <visual>
-      <origin xyz="0 0 0.010" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
         <cylinder radius="0.008" length="0.012"/>
       </geometry>
@@ -175,7 +219,7 @@
       <geometry>
         <cylinder radius="0.013" length="0.008"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_orange"/>
     </visual>
   </link>
 
@@ -200,7 +244,7 @@
       <geometry>
         <cylinder radius="0.011" length="0.014"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_orange"/>
     </visual>
   </link>
 

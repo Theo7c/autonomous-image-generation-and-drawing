@@ -31,4 +31,5 @@ log/
 data/quickdraw_cache/
 outputs/
 *.mp4
+!docs/assets/*.mp4
 *.avi

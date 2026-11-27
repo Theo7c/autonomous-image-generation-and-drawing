@@ -110,6 +110,7 @@ autonomous-image-generation-and-drawing/
 │   ├── visualizer.py                        # Pure-Python 5-bar snapshot PNG & animated GIF
 │   ├── robot_arm.urdf                       # Dual-shoulder 5-bar URDF with A4 sheet & RX mounts
 │   ├── arm_publisher.py                     # ROS 2 /joint_states, /pen_trail & /ultrasonic_rays node
+│   ├── rviz/drawing_robot.rviz              # Preconfigured RViz2 layout (RobotModel + markers + camera)
 │   └── launch/display_robot.launch.py       # Single-command ROS 2 Jazzy + RViz2 launch file
 ├── scripts/
 │   └── run_end_to_end.py                    # Unified CLI: Sketch -> One-Line -> 5-Bar IK -> Sim -> GIF
@@ -186,11 +187,16 @@ python3 scripts/run_end_to_end.py \
 
 ---
 
-## Interactive 3D RViz2 Visualization (WSL2 + ROS 2 Jazzy)
+## Interactive 3D RViz2 Visualization (ROS 2 Jazzy — WSL2 or Docker)
 
-For live 3D inspection of the dual-shoulder 5-bar linkage in **RViz2** on Windows:
+<p align="center">
+  <img src="docs/assets/rviz2_full_simulation.gif" width="84%" alt="Live ROS 2 Jazzy + RViz2 Dual-Shoulder 5-Bar Drawing Simulation" />
+</p>
 
-1. Open **WSL2 (Ubuntu 24.04 + WSLg)** with **ROS 2 Jazzy** installed and sourced:
+> Full 1200×900 30 fps recording: [`docs/assets/rviz2_full_simulation.mp4`](docs/assets/rviz2_full_simulation.mp4)
+
+### Option A: Native WSL2 (Ubuntu 24.04 + WSLg) with ROS 2 Jazzy
+1. Source ROS 2 Jazzy:
    ```bash
    source /opt/ros/jazzy/setup.bash
    ```
@@ -198,12 +204,22 @@ For live 3D inspection of the dual-shoulder 5-bar linkage in **RViz2** on Window
    ```bash
    python3 -m path_simulation.ik_solver data/sample_paths/frieren_path.npy -o outputs/trajectory_angles.npy
    ```
-3. Launch `robot_state_publisher`, `arm_publisher.py`, and `rviz2` in one command:
+3. Launch `robot_state_publisher`, `arm_publisher.py`, and preconfigured `rviz2` (`path_simulation/rviz/drawing_robot.rviz` automatically loads `base_link`, `RobotModel`, `/pen_trail`, `/ultrasonic_rays`, and the aimed camera):
    ```bash
    ros2 launch path_simulation/launch/display_robot.launch.py \
      trajectory_path:=outputs/trajectory_angles.npy
    ```
-4. In RViz2, set **Fixed Frame** to `base_link`, add **RobotModel** (`/robot_description`), and add **Marker** displays for `/pen_trail` and `/ultrasonic_rays`.
+
+### Option B: Docker (`osrf/ros:jazzy-desktop`)
+```bash
+xhost +local:docker
+docker run --rm --net=host \
+  -e DISPLAY="$DISPLAY" \
+  -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
+  -v "$(pwd)":/workspace -w /workspace \
+  osrf/ros:jazzy-desktop \
+  bash -c "source /opt/ros/jazzy/setup.bash && ros2 launch path_simulation/launch/display_robot.launch.py trajectory_path:=/workspace/outputs/trajectory_angles.npy"
+```
 
 ---
 
