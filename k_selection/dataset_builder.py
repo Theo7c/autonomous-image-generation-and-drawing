@@ -48,6 +48,10 @@ from .quickdraw_loader import (
     load_local_sketches,
     render_quickdraw_sketch,
 )
+from .tuberlin_loader import (
+    DEFAULT_TUBERLIN_CATEGORIES,
+    load_tuberlin_sketches,
+)
 
 # 5 diverse cutoffs spanning heavily smoothed to high-detail reconstructions
 DEFAULT_K_VALUES: list[int] = [15, 35, 75, 150, 300]
@@ -314,17 +318,20 @@ def build_k_sweep_dataset(
     categories: list[str] | None = None,
     per_category: int = 5,
     local_input_dir: str | Path | None = None,
+    source: str = "quickdraw",
     k_values: Iterable[int] = DEFAULT_K_VALUES,
     n_samples: int = 10000,
-    cache_dir: str | Path = "data/quickdraw_cache",
+    cache_dir: str | Path | None = None,
     canvas_size: int = 512,
     stroke_width: int = 6,
     save_npy: bool = False,
     workers: int = 1,
+    max_sketches: int | None = None,
 ) -> dict[str, Path]:
     """
-    Builds a full Quick, Draw! (or local raster) pre-Fourier feature and
-    multi-K reconstruction dataset ready for Gemini 1-100 judging and regression.
+    Builds a full Quick, Draw!, TU-Berlin, or local-raster pre-Fourier feature
+    and multi-K reconstruction dataset ready for Gemini 1-100 judging and regression.
+    Supports incremental checkpoint resume via `build_checkpoint.jsonl`.
 
     Returns:
         Dict mapping 'features_csv', 'k_variants_csv', and 'manifest_json' to paths.
@@ -334,18 +341,31 @@ def build_k_sweep_dataset(
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
     k_list = [int(k) for k in k_values]
+    checkpoint_jsonl = out_root / "build_checkpoint.jsonl"
 
     work_items: list[dict] = []
     if local_input_dir is not None:
         work_items = load_local_sketches(local_input_dir)
+    elif source.lower() == "tuberlin":
+        tb_cache = cache_dir if cache_dir is not None else "data/tuberlin_cache"
+        cats = categories if categories else DEFAULT_TUBERLIN_CATEGORIES
+        print(f"Loading {per_category} complexity-stratified TU-Berlin sketches across {len(cats)} categories...")
+        work_items = load_tuberlin_sketches(
+            output_dir=out_root,
+            categories=cats,
+            per_category=per_category,
+            cache_dir=tb_cache,
+            canvas_size=canvas_size,
+        )
     else:
+        qd_cache = cache_dir if cache_dir is not None else "data/quickdraw_cache"
         cats = categories if categories else DEFAULT_CATEGORIES
         for cat in cats:
             print(f"Fetching {per_category} recognized Quick, Draw! sketches for '{cat}'...")
             records = fetch_quickdraw_category(
                 category=cat,
                 count=per_category,
-                cache_dir=cache_dir,
+                cache_dir=qd_cache,
                 recognized_only=True,
             )
             slug = cat.strip().lower().replace(" ", "_")
@@ -368,6 +388,9 @@ def build_k_sweep_dataset(
                     "sketch_dir": str(sketch_dir),
                 })
 
+    if max_sketches is not None:
+        work_items = work_items[: int(max_sketches)]
+
     tasks = [
         {
             "sketch_id": item["sketch_id"],
@@ -385,32 +408,59 @@ def build_k_sweep_dataset(
     results_by_id: dict[str, dict] = {}
     failures: list[dict] = []
 
-    if int(workers) > 1 and len(tasks) > 1:
-        print(f"\nProcessing {len(tasks)} sketches in parallel ({workers} workers)...")
+    if checkpoint_jsonl.exists():
+        with open(checkpoint_jsonl, "r", encoding="utf-8") as ck_f:
+            for line in ck_f:
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if rec.get("ok"):
+                    results_by_id[rec["sketch_id"]] = rec["res"]
+                else:
+                    failures.append(rec["failure"])
+        print(f"Resuming dataset build from checkpoint: {len(results_by_id)} sketches already processed.", flush=True)
+
+    pending_tasks = [t for t in tasks if t["sketch_id"] not in results_by_id]
+
+    def _save_ck(ok: bool, sid: str, res_or_fail: dict) -> None:
+        with open(checkpoint_jsonl, "a", encoding="utf-8") as ck_f:
+            if ok:
+                ck_f.write(json.dumps({"ok": True, "sketch_id": sid, "res": res_or_fail}) + "\n")
+            else:
+                ck_f.write(json.dumps({"ok": False, "sketch_id": sid, "failure": res_or_fail}) + "\n")
+
+    if int(workers) > 1 and len(pending_tasks) > 1:
+        print(f"\nProcessing {len(pending_tasks)} remaining sketches in parallel ({workers} workers)...", flush=True)
         with ProcessPoolExecutor(max_workers=int(workers)) as pool:
-            fut_map = {pool.submit(_worker_process_item, t): t for t in tasks}
-            done_count = 0
+            fut_map = {pool.submit(_worker_process_item, t): t for t in pending_tasks}
+            done_count = len(results_by_id)
             for fut in as_completed(fut_map):
                 done_count += 1
                 sid, cat, res, err = fut.result()
                 if err is not None:
-                    print(f"[{done_count}/{len(tasks)}] [WARN] Skipped {sid}: {err}")
-                    failures.append({"sketch_id": sid, "category": cat, "error": err})
+                    print(f"[{done_count}/{len(tasks)}] [WARN] Skipped {sid}: {err}", flush=True)
+                    fail = {"sketch_id": sid, "category": cat, "error": err}
+                    failures.append(fail)
+                    _save_ck(False, sid, fail)
                 else:
                     results_by_id[sid] = res
+                    _save_ck(True, sid, res)
                     if done_count % 10 == 0 or done_count == len(tasks):
-                        print(f"[{done_count}/{len(tasks)}] Completed {sid} ({cat})")
+                        print(f"[{done_count}/{len(tasks)}] Completed {sid} ({cat})", flush=True)
     else:
-        for i, task in enumerate(tasks, start=1):
+        for i, task in enumerate(pending_tasks, start=len(results_by_id) + 1):
             sid = task["sketch_id"]
             cat = task["category"]
-            print(f"\n[{i}/{len(tasks)}] Processing {sid} ({cat})...")
+            print(f"\n[{i}/{len(tasks)}] Processing {sid} ({cat})...", flush=True)
             _, _, res, err = _worker_process_item(task)
             if err is not None:
-                print(f"  [WARN] Skipped {sid}: {err}")
-                failures.append({"sketch_id": sid, "category": cat, "error": err})
+                print(f"  [WARN] Skipped {sid}: {err}", flush=True)
+                fail = {"sketch_id": sid, "category": cat, "error": err}
+                failures.append(fail)
+                _save_ck(False, sid, fail)
             else:
                 results_by_id[sid] = res
+                _save_ck(True, sid, res)
 
     # Preserve deterministic input ordering
     feature_rows: list[dict] = []
@@ -432,6 +482,7 @@ def build_k_sweep_dataset(
     with open(manifest_json, "w", encoding="utf-8") as f:
         json.dump(
             {
+                "source": source if local_input_dir is None else "local",
                 "k_values": k_list,
                 "n_samples": n_samples,
                 "num_sketches": len(manifest_entries),
@@ -455,25 +506,31 @@ def build_k_sweep_dataset(
 
 def _build_cli() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Generate a Quick, Draw! pre-Fourier feature & multi-K reconstruction dataset."
+        description="Generate a Quick, Draw! or TU-Berlin pre-Fourier feature & multi-K reconstruction dataset."
+    )
+    parser.add_argument(
+        "--source",
+        choices=["quickdraw", "tuberlin"],
+        default="quickdraw",
+        help="Sketch dataset source: 'quickdraw' (Google Quick, Draw!) or 'tuberlin' (TU-Berlin 250-class).",
     )
     parser.add_argument(
         "--categories",
         nargs="+",
-        default=DEFAULT_CATEGORIES,
-        help="Quick, Draw! category names (default: all 60 diverse categories).",
+        default=None,
+        help="Category names (defaults to all 60 diverse categories for the chosen --source).",
     )
     parser.add_argument(
         "--per-category",
         type=int,
         default=6,
-        help="Complexity-stratified sketches to fetch per Quick, Draw! category (default: 6 -> 360 total).",
+        help="Complexity-stratified sketches to fetch per category (default: 6 -> 360 total).",
     )
     parser.add_argument(
         "--local-dir",
         type=str,
         default=None,
-        help="Optional local folder of PNG/JPG sketches instead of Quick, Draw!.",
+        help="Optional local folder of PNG/JPG sketches instead of Quick, Draw! / TU-Berlin.",
     )
     parser.add_argument(
         "--k-values",
@@ -503,8 +560,14 @@ def _build_cli() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cache-dir",
         type=str,
-        default="data/quickdraw_cache",
-        help="Cache directory for downloaded Quick, Draw! NDJSON subsets.",
+        default=None,
+        help="Cache directory for downloaded dataset files.",
+    )
+    parser.add_argument(
+        "--max-sketches",
+        type=int,
+        default=None,
+        help="Optional cap on number of sketches to process in this run (resumes from build_checkpoint.jsonl).",
     )
     parser.add_argument(
         "--save-npy",
@@ -521,9 +584,11 @@ if __name__ == "__main__":
         categories=args.categories,
         per_category=args.per_category,
         local_input_dir=args.local_dir,
+        source=args.source,
         k_values=args.k_values,
         n_samples=args.n_samples,
         cache_dir=args.cache_dir,
         save_npy=args.save_npy,
         workers=args.workers,
+        max_sketches=args.max_sketches,
     )

@@ -29,6 +29,7 @@ log/
 
 # Large generated datasets, caches, and local run artifacts
 data/quickdraw_cache/
+data/tuberlin_cache/
 outputs/
 *.mp4
 !docs/assets/*.mp4
