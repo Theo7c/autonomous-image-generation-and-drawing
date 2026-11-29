@@ -1,13 +1,17 @@
 # Autonomous One-Line Drawing Generation & Dual-Shoulder 5-Bar Drawing Robot
 
+<p align="center">
+  <img src="docs/assets/rviz2_full_simulation.gif" width="84%" alt="Live ROS 2 Jazzy + RViz2 Dual-Shoulder 5-Bar Drawing Simulation" />
+</p>
+<p align="center">
+  <em>Live ROS 2 Jazzy + RViz2 3D simulation of the Dual-Shoulder 5-Bar robot tracing a Fourier-smoothed one-line portrait with real-time ultrasonic ToF localization rays (<a href="docs/assets/rviz2_full_simulation.mp4">full 1200×900 30 fps MP4</a>).</em>
+</p>
+
 An end-to-end computational geometry, machine learning, and robotics pipeline that converts arbitrary sketches into smooth, unbroken single-line trajectories and executes them on a **2-DOF Dual-Shoulder 5-Bar Planar Parallel Drawing Robot** localized by **100 Hz magnetic encoder forward kinematics + 40 Hz ultrasonic Time-of-Flight (ToF) trilateration**.
 
-Built upon university research ([*Continuous Line Drawing via Graph Routing, Fourier Descriptors, and Aesthetic Optimisation*](docs/continuous_line_drawing_report.pdf)) and extended with automated Google Quick, Draw! dataset generation, Gemini multimodal aesthetic scoring for ML-driven Fourier cutoff selection, and full closed-loop 5-bar robotics simulation & ROS 2 / RViz2 integration.
-
-<p align="center">
-  <img src="docs/assets/five_bar_snapshot.png" width="46%" alt="Dual-Shoulder 5-Bar Robot Linkage & Ultrasonic ToF Rays" />
-  <img src="docs/assets/sensor_fusion_benchmark.png" width="52%" alt="6-State Multi-Rate Kalman Filter + PID Sensor Fusion Benchmark" />
-</p>
+> **Research Report (PDF):** Built upon university research — [**Continuous Line Drawing via Graph Routing, Fourier Descriptors, and Aesthetic Optimisation (`docs/continuous_line_drawing_report.pdf`)**](docs/continuous_line_drawing_report.pdf) — and extended with dual-domain **Quick, Draw! + TU-Berlin** dataset generation (`720` sketches / `3,600` $K$-variants), **Gemini 1–100 multimodal aesthetic judging**, strict 60/20/20 cross-domain ML $K$-selection, and full closed-loop 5-bar robotics simulation & ROS 2 / RViz2 integration.
+>
+> **Key Documentation:** [Research Paper (PDF)](docs/continuous_line_drawing_report.pdf) · [5-Bar Hardware & Ultrasonic Spec](docs/hardware_architecture.md) · [Cross-Domain ML Benchmark (JSON)](data/k_selection_model/cross_domain_benchmark.json)
 
 ---
 
@@ -85,6 +89,11 @@ flowchart LR
 - **Singularity-Free A4 Workspace Analysis**: Identifies the Type-II parallel singularity at $y \approx 124.5\text{ mm}$ and positions the A4 physical stops at $y_{\text{offset}} = 115\text{ mm}$ with a $20\text{ mm}$ border ($y \in [135, 305]\text{ mm}$), achieving loop-closure FK error $< 2 \times 10^{-13}\text{ mm}$ and transmission angles strictly inside $[55.9^\circ, 173.5^\circ]$.
 - **Position-Commanded STS3215 Plant & 6-State Bias-Observing Multi-Rate KF**: Models the actual hardware UART workflow—commanding 12-bit STS3215 target ticks directly from `p_cmd` (no artificial unbounded random walk) with physical spline zeroing offset, link machining tolerance, nib compliance flex, gear backlash, and servo settling—then fuses **100 Hz STS3215 magnetic encoder FK** with **40 Hz HC-SR04 ultrasonic ToF trilateration** ($\text{RX}_{L/R}$ at $\pm 100\text{ mm}$, DS18B20 temperature-compensated $c(T) = 331.3 + 0.606 T$) + Mahalanobis outlier gating, reducing tracking RMSE from **5.48 mm (open-loop IK)** and **5.36 mm (encoder-only)** down to **2.07 mm** (`62.2%` reduction) on `frieren_path.npy`.
 - Complete mechanical, wiring, and bring-up spec: [**`docs/hardware_architecture.md`**](docs/hardware_architecture.md).
+
+<p align="center">
+  <img src="docs/assets/five_bar_snapshot.png" width="46%" alt="Dual-Shoulder 5-Bar Robot Linkage & Ultrasonic ToF Rays" />
+  <img src="docs/assets/sensor_fusion_benchmark.png" width="52%" alt="6-State Multi-Rate Kalman Filter + PID Sensor Fusion Benchmark" />
+</p>
 
 ---
 
@@ -193,11 +202,7 @@ python3 -m k_selection.benchmark_datasets \
 
 ## Interactive 3D RViz2 Visualization (ROS 2 Jazzy — WSL2 or Docker)
 
-<p align="center">
-  <img src="docs/assets/rviz2_full_simulation.gif" width="84%" alt="Live ROS 2 Jazzy + RViz2 Dual-Shoulder 5-Bar Drawing Simulation" />
-</p>
-
-> Full 1200×900 30 fps recording: [`docs/assets/rviz2_full_simulation.mp4`](docs/assets/rviz2_full_simulation.mp4)
+> See the live simulation GIF at the top of this README or watch the full 1200×900 30 fps recording: [`docs/assets/rviz2_full_simulation.mp4`](docs/assets/rviz2_full_simulation.mp4).
 
 ### Option A: Native WSL2 (Ubuntu 24.04 + WSLg) with ROS 2 Jazzy
 1. Source ROS 2 Jazzy:
