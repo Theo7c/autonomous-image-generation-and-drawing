@@ -17,7 +17,10 @@ import numpy as np
 import scipy.fft as fft
 from scipy.spatial import cKDTree
 
-import metrics as met
+try:
+    from . import metrics as met
+except ImportError:
+    import metrics as met
 
 
 def resample_polyline_uniform(
@@ -298,3 +301,98 @@ def reconstruct_for_accuracy_thresholds(
         current_min_k = best_k
 
     return [computed_by_thresh[t] for t in thresh_list]
+
+
+def reconstruct_for_k_values(
+    coeffs: np.ndarray,
+    original_z: np.ndarray,
+    k_values: Iterable[int],
+) -> list[dict]:
+    """
+    Reconstructs smooth closed trajectories for an explicit sequence of DFT
+    frequency cutoffs `k_values`, reusing a single cKDTree on `original_z` for
+    fast Hausdorff accuracy and discrete smoothness evaluation.
+
+    Args:
+        coeffs: Forward FFT descriptors of `original_z`.
+        original_z: Original complex trajectory of shape (N,).
+        k_values: Sequence of integer frequency cutoffs K.
+
+    Returns:
+        List of reconstruction result dicts ordered to match `k_values`.
+    """
+    n = len(coeffs)
+    max_valid_k = max(1, (n - 1) // 2)
+    orig_xy = np.column_stack((np.real(original_z), np.imag(original_z)))
+    tree_old = cKDTree(orig_xy)
+
+    results: list[dict] = []
+    for raw_k in k_values:
+        k_val = max(1, min(int(raw_k), max_valid_k))
+        filtered = filter_coeffs(coeffs, k_val)
+        recon_z = inverse_fourier_descriptors(filtered)
+        achieved_acc, h_idx = met.calc_metric(
+            recon_z, original_z, mtype="Accuracy", tree_old=tree_old
+        )
+        smoothness = met.calc_metric(recon_z, original_z, mtype="Smoothness")
+        coords_xy = np.column_stack((np.real(recon_z), np.imag(recon_z)))
+        results.append({
+            "k": k_val,
+            "requested_k": int(raw_k),
+            "achieved_accuracy": float(achieved_acc),
+            "smoothness": float(smoothness),
+            "reconstructed_z": recon_z,
+            "coords_xy": coords_xy,
+            "hausdorff_index": h_idx,
+        })
+    return results
+
+
+def find_k_percentiles(
+    coeffs: np.ndarray,
+    original_z: np.ndarray,
+    n_points: int = 5,
+    max_k: int = 500,
+    num_curve_samples: int = 24,
+) -> dict[str, list[float] | list[int]]:
+    """
+    Evaluates the Accuracy and Smoothness curves over [1, max_k] and computes
+    `n_points` evenly spaced percentile anchor K values between the 5th and
+    95th percentiles of each metric (matching Report Section 3.4).
+
+    Args:
+        coeffs: Forward FFT descriptors of `original_z`.
+        original_z: Original complex trajectory of shape (N,).
+        n_points: Number of percentile anchors to extract (default 5).
+        max_k: Upper K bound for scanning the curves.
+        num_curve_samples: Number of sample cutoffs along [1, max_k].
+
+    Returns:
+        Dictionary with smoothness/accuracy percentile thresholds and matching K values.
+    """
+    n = len(coeffs)
+    k_cap = max(2, min(int(max_k), (n - 1) // 2))
+    scan_ks = np.unique(
+        np.round(np.geomspace(1, k_cap, max(8, int(num_curve_samples)))).astype(int)
+    )
+    scanned = reconstruct_for_k_values(coeffs, original_z, scan_ks)
+
+    ks = np.array([r["k"] for r in scanned], dtype=int)
+    accs = np.array([r["achieved_accuracy"] for r in scanned], dtype=float)
+    smos = np.array([r["smoothness"] for r in scanned], dtype=float)
+
+    p5_s, p95_s = np.percentile(smos, [5.0, 95.0])
+    smo_targets = np.linspace(p5_s, p95_s, max(2, int(n_points)))
+    smo_ks = [int(ks[int(np.argmin(np.abs(smos - t)))]) for t in smo_targets]
+
+    p5_a, p95_a = np.percentile(accs, [5.0, 95.0])
+    acc_targets = np.linspace(p5_a, p95_a, max(2, int(n_points)))
+    acc_ks = [int(ks[int(np.argmin(np.abs(accs - t)))]) for t in acc_targets]
+
+    return {
+        "smoothness_targets": [float(v) for v in smo_targets],
+        "smoothness_percentile_ks": smo_ks,
+        "accuracy_targets": [float(v) for v in acc_targets],
+        "accuracy_percentile_ks": acc_ks,
+    }
+

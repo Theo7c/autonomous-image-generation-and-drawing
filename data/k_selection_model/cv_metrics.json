@@ -1,0 +1,24 @@
+{
+  "mode": "score",
+  "best_model": "random_forest",
+  "num_rows": 1800,
+  "num_features": 44,
+  "synthetic_scores": false,
+  "cv_results": {
+    "ridge": {
+      "cv_mae_score": 8.11490304126244,
+      "cv_rmse_score": 9.7052219275424,
+      "cv_r2_score": 0.2271971996350972
+    },
+    "random_forest": {
+      "cv_mae_score": 6.411353427816874,
+      "cv_rmse_score": 8.199069871373661,
+      "cv_r2_score": 0.4484474199706129
+    },
+    "gradient_boosting": {
+      "cv_mae_score": 6.536375093906792,
+      "cv_rmse_score": 8.32701864091274,
+      "cv_r2_score": 0.4310988399439031
+    }
+  }
+}

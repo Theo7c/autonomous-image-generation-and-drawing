@@ -15,8 +15,6 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial import cKDTree
 
-import fourier_reconstruction as fourier
-
 
 def compute_weighted_loss(
     accuracy: float,
@@ -38,6 +36,11 @@ def gather_lowest_metric(
     original_points: np.ndarray | None = None,
 ) -> list[list]:
     """Evaluates (k, alpha, beta) combinations across `samples` frequency cutoffs."""
+    try:
+        from . import fourier_reconstruction as fourier
+    except ImportError:
+        import fourier_reconstruction as fourier
+
     if original_points is None:
         original_points = fourier.inverse_fourier_descriptors(coefficients)
     frequencies = np.unique(np.linspace(1, max_frequency_cutoff, int(samples), dtype=int))

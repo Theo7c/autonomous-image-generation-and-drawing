@@ -1,0 +1,221 @@
+{
+  "k_values": [
+    15,
+    35,
+    75,
+    150,
+    300
+  ],
+  "n_samples": 10000,
+  "num_sketches": 3,
+  "failures": [],
+  "sketches": [
+    {
+      "sketch_id": "cat_000_597312",
+      "category": "cat",
+      "original_image_path": "data/demo_k_sweep/cat/cat_000_597312/original.png",
+      "raw_euler_path": "data/demo_k_sweep/cat/cat_000_597312/raw_euler.png",
+      "contact_sheet_path": "data/demo_k_sweep/cat/cat_000_597312/contact_sheet.png",
+      "percentile_anchors": {
+        "smoothness_targets": [
+          0.0003892956419729865,
+          0.0016029363964730479,
+          0.0028165771509731092,
+          0.00403021790547317,
+          0.005243858659973232
+        ],
+        "smoothness_percentile_ks": [
+          3,
+          12,
+          74,
+          216,
+          294
+        ],
+        "accuracy_targets": [
+          0.001999397478988005,
+          0.04283171299077907,
+          0.08366402850257014,
+          0.12449634401436122,
+          0.16532865952615228
+        ],
+        "accuracy_percentile_ks": [
+          294,
+          16,
+          10,
+          7,
+          3
+        ]
+      },
+      "candidates": [
+        {
+          "k": 15,
+          "achieved_accuracy": 0.04097663178970475,
+          "smoothness": 0.0017561033270724336,
+          "image_path": "data/demo_k_sweep/cat/cat_000_597312/k_variants/k_0015.png"
+        },
+        {
+          "k": 35,
+          "achieved_accuracy": 0.018251413776817563,
+          "smoothness": 0.002285228910320569,
+          "image_path": "data/demo_k_sweep/cat/cat_000_597312/k_variants/k_0035.png"
+        },
+        {
+          "k": 75,
+          "achieved_accuracy": 0.007966383060333315,
+          "smoothness": 0.0027958729309877084,
+          "image_path": "data/demo_k_sweep/cat/cat_000_597312/k_variants/k_0075.png"
+        },
+        {
+          "k": 150,
+          "achieved_accuracy": 0.004090642795878184,
+          "smoothness": 0.003483617325088728,
+          "image_path": "data/demo_k_sweep/cat/cat_000_597312/k_variants/k_0150.png"
+        },
+        {
+          "k": 300,
+          "achieved_accuracy": 0.0021536842041190983,
+          "smoothness": 0.005009463048771479,
+          "image_path": "data/demo_k_sweep/cat/cat_000_597312/k_variants/k_0300.png"
+        }
+      ]
+    },
+    {
+      "sketch_id": "bicycle_000_247488",
+      "category": "bicycle",
+      "original_image_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/original.png",
+      "raw_euler_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/raw_euler.png",
+      "contact_sheet_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/contact_sheet.png",
+      "percentile_anchors": {
+        "smoothness_targets": [
+          0.000408369588396873,
+          0.00141998860008225,
+          0.002431607611767627,
+          0.0034432266234530043,
+          0.004454845635138382
+        ],
+        "smoothness_percentile_ks": [
+          3,
+          16,
+          117,
+          216,
+          294
+        ],
+        "accuracy_targets": [
+          0.0023453845103895447,
+          0.038851315084975434,
+          0.07535724565956133,
+          0.11186317623414721,
+          0.1483691068087331
+        ],
+        "accuracy_percentile_ks": [
+          294,
+          16,
+          10,
+          4,
+          3
+        ]
+      },
+      "candidates": [
+        {
+          "k": 15,
+          "achieved_accuracy": 0.05019757867312843,
+          "smoothness": 0.0011905362615977078,
+          "image_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/k_variants/k_0015.png"
+        },
+        {
+          "k": 35,
+          "achieved_accuracy": 0.01717269732877393,
+          "smoothness": 0.0017210121082779084,
+          "image_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/k_variants/k_0035.png"
+        },
+        {
+          "k": 75,
+          "achieved_accuracy": 0.00906253169976706,
+          "smoothness": 0.0020763994904645644,
+          "image_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/k_variants/k_0075.png"
+        },
+        {
+          "k": 150,
+          "achieved_accuracy": 0.004381762692974181,
+          "smoothness": 0.0026668414435745413,
+          "image_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/k_variants/k_0150.png"
+        },
+        {
+          "k": 300,
+          "achieved_accuracy": 0.0025058617550098726,
+          "smoothness": 0.004191211919526205,
+          "image_path": "data/demo_k_sweep/bicycle/bicycle_000_247488/k_variants/k_0300.png"
+        }
+      ]
+    },
+    {
+      "sketch_id": "flower_000_619904",
+      "category": "flower",
+      "original_image_path": "data/demo_k_sweep/flower/flower_000_619904/original.png",
+      "raw_euler_path": "data/demo_k_sweep/flower/flower_000_619904/raw_euler.png",
+      "contact_sheet_path": "data/demo_k_sweep/flower/flower_000_619904/contact_sheet.png",
+      "percentile_anchors": {
+        "smoothness_targets": [
+          0.0004116418438528724,
+          0.0015890080863361575,
+          0.0027663743288194424,
+          0.003943740571302727,
+          0.005121106813786012
+        ],
+        "smoothness_percentile_ks": [
+          3,
+          22,
+          186,
+          252,
+          294
+        ],
+        "accuracy_targets": [
+          0.0015677096750697078,
+          0.045943106785607694,
+          0.09031850389614568,
+          0.13469390100668366,
+          0.17906929811722164
+        ],
+        "accuracy_percentile_ks": [
+          252,
+          14,
+          5,
+          4,
+          3
+        ]
+      },
+      "candidates": [
+        {
+          "k": 15,
+          "achieved_accuracy": 0.03849992754543445,
+          "smoothness": 0.001158079353427821,
+          "image_path": "data/demo_k_sweep/flower/flower_000_619904/k_variants/k_0015.png"
+        },
+        {
+          "k": 35,
+          "achieved_accuracy": 0.012681140260922109,
+          "smoothness": 0.0017738615024409654,
+          "image_path": "data/demo_k_sweep/flower/flower_000_619904/k_variants/k_0035.png"
+        },
+        {
+          "k": 75,
+          "achieved_accuracy": 0.006070421436638185,
+          "smoothness": 0.002149186982622453,
+          "image_path": "data/demo_k_sweep/flower/flower_000_619904/k_variants/k_0075.png"
+        },
+        {
+          "k": 150,
+          "achieved_accuracy": 0.0028907461876112985,
+          "smoothness": 0.0026332912511698447,
+          "image_path": "data/demo_k_sweep/flower/flower_000_619904/k_variants/k_0150.png"
+        },
+        {
+          "k": 300,
+          "achieved_accuracy": 0.001509981360411237,
+          "smoothness": 0.005318044485200568,
+          "image_path": "data/demo_k_sweep/flower/flower_000_619904/k_variants/k_0300.png"
+        }
+      ]
+    }
+  ]
+}

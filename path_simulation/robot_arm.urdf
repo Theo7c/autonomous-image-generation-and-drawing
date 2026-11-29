@@ -1,9 +1,12 @@
 <?xml version="1.0"?>
-<robot name="drawing_arm">
+<robot name="dual_shoulder_5bar_drawing_arm">
 
-  <!--creating different coloured materials-->>
-  <material name="dark_grey">
-    <color rgba="0.2 0.2 0.2 1.0"/>
+  <!-- Materials -->
+  <material name="base_slate">
+    <color rgba="0.18 0.20 0.24 1.0"/>
+  </material>
+  <material name="paper_white">
+    <color rgba="0.96 0.96 0.94 1.0"/>
   </material>
   <material name="arm_blue">
     <color rgba="0.15 0.45 0.85 0.95"/>
@@ -12,49 +15,127 @@
     <color rgba="0.90 0.45 0.15 0.95"/>
   </material>
   <material name="joint_silver">
-    <color rgba="0.75 0.75 0.75 1.0"/>
+    <color rgba="0.78 0.80 0.84 1.0"/>
   </material>
   <material name="pen_red">
-    <color rgba="0.9 0.1 0.1 1.0"/>
+    <color rgba="0.88 0.12 0.12 1.0"/>
+  </material>
+  <material name="ultrasonic_green">
+    <color rgba="0.15 0.68 0.36 1.0"/>
   </material>
 
-  <!-- base link at the origin -->
+  <!-- ==================== STATIONARY BASEBOARD ==================== -->
   <link name="base_link">
     <visual>
-      <origin xyz="0 0 0.005" rpy="0 0 0"/>
+      <origin xyz="0 0.165 0.002" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.025" length="0.01"/>
+        <box size="0.36 0.39 0.004"/>
       </geometry>
-      <material name="dark_grey"/>
+      <material name="base_slate"/>
     </visual>
   </link>
 
+  <!-- A4 Landscape Paper (297 x 210 mm, stops at y = 0.115 m -> center y = 0.220 m) -->
+  <joint name="a4_paper_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="a4_paper"/>
+    <origin xyz="0 0.220 0.0048" rpy="0 0 0"/>
+  </joint>
+  <link name="a4_paper">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.297 0.210 0.001"/>
+      </geometry>
+      <material name="paper_white"/>
+    </visual>
+  </link>
 
+  <!-- Stationary STS3215 Servo Housings at x = +/- 0.05 m -->
+  <joint name="left_servo_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="left_servo_body"/>
+    <origin xyz="-0.05 0 0.010" rpy="0 0 0"/>
+  </joint>
+  <link name="left_servo_body">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.018" length="0.014"/>
+      </geometry>
+      <material name="joint_silver"/>
+    </visual>
+  </link>
 
+  <joint name="right_servo_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="right_servo_body"/>
+    <origin xyz="0.05 0 0.010" rpy="0 0 0"/>
+  </joint>
+  <link name="right_servo_body">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.018" length="0.014"/>
+      </geometry>
+      <material name="joint_silver"/>
+    </visual>
+  </link>
+
+  <!-- Stationary HC-SR04 Ultrasonic Receivers RX_L (-0.10, 0) & RX_R (+0.10, 0) -->
+  <joint name="ultrasonic_rx_left_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="ultrasonic_rx_left"/>
+    <origin xyz="-0.10 0 0.014" rpy="0 0 0"/>
+  </joint>
+  <link name="ultrasonic_rx_left">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.022 0.014 0.020"/>
+      </geometry>
+      <material name="ultrasonic_green"/>
+    </visual>
+  </link>
+
+  <joint name="ultrasonic_rx_right_mount" type="fixed">
+    <parent link="base_link"/>
+    <child link="ultrasonic_rx_right"/>
+    <origin xyz="0.10 0 0.014" rpy="0 0 0"/>
+  </joint>
+  <link name="ultrasonic_rx_right">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.022 0.014 0.020"/>
+      </geometry>
+      <material name="ultrasonic_green"/>
+    </visual>
+  </link>
+
+  <!-- ==================== LEFT KINEMATIC CHAIN (x = -0.05 m) ==================== -->
   <joint name="left_shoulder_joint" type="revolute">
     <parent link="base_link"/>
     <child link="left_upper_arm"/>
-    <origin xyz="0 0 0.018" rpy="0 0 0"/>
+    <origin xyz="-0.05 0 0.020" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <limit lower="-3.14159" upper="3.14159" effort="10.0" velocity="10.0"/>
   </joint>
 
   <link name="left_upper_arm">
-    <!-- link bar -->
     <visual>
       <origin xyz="0.09 0 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.18 0.02 0.006"/>
+        <box size="0.18 0.020 0.006"/>
       </geometry>
       <material name="arm_blue"/>
     </visual>
-    <!-- shoulder hub -->
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.014" length="0.008"/>
+        <cylinder radius="0.013" length="0.008"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_blue"/>
     </visual>
   </link>
 
@@ -67,7 +148,6 @@
   </joint>
 
   <link name="left_forearm">
-    <!-- link bar -->
     <visual>
       <origin xyz="0.09 0 0" rpy="0 0 0"/>
       <geometry>
@@ -75,17 +155,16 @@
       </geometry>
       <material name="arm_blue"/>
     </visual>
-    <!-- elbow hub -->
     <visual>
-      <origin xyz="0 0 -0.005" rpy="0 0 0"/>
+      <origin xyz="0 0 -0.004" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.012" length="0.018"/>
+        <cylinder radius="0.011" length="0.014"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_blue"/>
     </visual>
   </link>
 
-  
+  <!-- Shared Distal Pen Z-Compliance Carriage -->
   <joint name="pen_tip_joint" type="fixed">
     <parent link="left_forearm"/>
     <child link="pen_tip"/>
@@ -94,55 +173,65 @@
 
   <link name="pen_tip">
     <visual>
-      <origin xyz="0 0 -0.01" rpy="0 0 0"/>
+      <origin xyz="0 0 -0.010" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.008" length="0.03"/>
+        <cylinder radius="0.007" length="0.026"/>
       </geometry>
       <material name="pen_red"/>
     </visual>
   </link>
 
- 
+  <!-- Desoldered HC-SR04 #0 Ultrasonic TX Capsule atop Pen Carriage -->
+  <joint name="ultrasonic_tx_joint" type="fixed">
+    <parent link="pen_tip"/>
+    <child link="ultrasonic_tx_capsule"/>
+    <origin xyz="0 0 0.010" rpy="0 0 0"/>
+  </joint>
+  <link name="ultrasonic_tx_capsule">
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.008" length="0.012"/>
+      </geometry>
+      <material name="ultrasonic_green"/>
+    </visual>
+  </link>
 
-  
+  <!-- ==================== RIGHT KINEMATIC CHAIN (x = +0.05 m) ==================== -->
   <joint name="right_shoulder_joint" type="revolute">
     <parent link="base_link"/>
     <child link="right_upper_arm"/>
-    <origin xyz="0 0 0.023" rpy="0 0 0"/>
+    <origin xyz="0.05 0 0.020" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <limit lower="-3.14159" upper="3.14159" effort="10.0" velocity="10.0"/>
   </joint>
 
   <link name="right_upper_arm">
-    <!-- link bar -->
     <visual>
       <origin xyz="0.09 0 0" rpy="0 0 0"/>
       <geometry>
-        <box size="0.18 0.02 0.006"/>
+        <box size="0.18 0.020 0.006"/>
       </geometry>
       <material name="arm_orange"/>
     </visual>
-    <!-- Shoulder hub -->
     <visual>
-      <origin xyz="0 0 -0.005" rpy="0 0 0"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.014" length="0.018"/>
+        <cylinder radius="0.013" length="0.008"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_orange"/>
     </visual>
   </link>
 
-  
   <joint name="right_elbow_joint" type="revolute">
     <parent link="right_upper_arm"/>
     <child link="right_forearm"/>
-    <origin xyz="0.18 0 -0.008" rpy="0 0 0"/>
+    <origin xyz="0.18 0 0.000" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <limit lower="-3.14159" upper="3.14159" effort="10.0" velocity="10.0"/>
   </joint>
 
   <link name="right_forearm">
-    <!-- link bar -->
     <visual>
       <origin xyz="0.09 0 0" rpy="0 0 0"/>
       <geometry>
@@ -150,13 +239,12 @@
       </geometry>
       <material name="arm_orange"/>
     </visual>
-    <!-- elbow hub -->
     <visual>
-      <origin xyz="0 0 0.005" rpy="0 0 0"/>
+      <origin xyz="0 0 0.004" rpy="0 0 0"/>
       <geometry>
-        <cylinder radius="0.012" length="0.018"/>
+        <cylinder radius="0.011" length="0.014"/>
       </geometry>
-      <material name="joint_silver"/>
+      <material name="arm_orange"/>
     </visual>
   </link>
 

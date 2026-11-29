@@ -17,24 +17,39 @@ All output PNGs share a uniform 10x10 white borderless canvas at 300 DPI.
 
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 
+import matplotlib
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
 
-from double_mst import double_mst_bridging, plot_bridged_graph
-import fourier_reconstruction as fourier
-from graph_formulation import build_graph_from_image
-import metrics as met
-from route_mapping import (
-    chinese_postman,
-    compute_total_turn_angle,
-    plot_eulerised_graph,
-    plot_original_graph,
-    plot_route,
-)
+try:
+    from .double_mst import double_mst_bridging, plot_bridged_graph
+    from . import fourier_reconstruction as fourier
+    from .graph_formulation import build_graph_from_image
+    from . import metrics as met
+    from .route_mapping import (
+        chinese_postman,
+        compute_total_turn_angle,
+        plot_eulerised_graph,
+        plot_original_graph,
+        plot_route,
+    )
+except ImportError:
+    from double_mst import double_mst_bridging, plot_bridged_graph
+    import fourier_reconstruction as fourier
+    from graph_formulation import build_graph_from_image
+    import metrics as met
+    from route_mapping import (
+        chinese_postman,
+        compute_total_turn_angle,
+        plot_eulerised_graph,
+        plot_original_graph,
+        plot_route,
+    )
 
 
 # ==============================================================================
@@ -509,21 +524,53 @@ def run_oneline_pipeline(
         "best_k_list": [r["k"] for r in reconstructions],
         "accuracy_thresholds": [r["target_accuracy"] for r in reconstructions],
         "total_turn_angle_deg": total_turn_angle,
+        "route_descriptors": cpp_results["descriptors"],
         "canvas_diag": canvas_diag,
         "base_graph": base_graph,
         "bridged_graph": bridged_graph,
         "euler_graph": euler_graph,
         "route": route,
         "raw_polyline": raw_polyline,
+        "original_z": original_z,
+        "fourier_coeffs": coeffs,
         "saved_files": saved_files,
     }
 
 
+def _build_cli() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run the 5-step continuous one-line drawing generation pipeline."
+    )
+    parser.add_argument("image_path", help="Path to input raster sketch (PNG/JPG).")
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        default="outputs/oneline",
+        help="Output directory for generated drawings and diagnostics.",
+    )
+    parser.add_argument(
+        "--accuracy-thresholds",
+        type=float,
+        nargs="+",
+        default=[0.01, 0.02, 0.04],
+        help="Target normalised Hausdorff accuracy thresholds.",
+    )
+    parser.add_argument("--n-samples", type=int, default=10000, help="Uniform resampling count N.")
+    parser.add_argument(
+        "--save-all-intermediaries",
+        action="store_true",
+        help="Save all intermediate diagnostic figures, SVG, and NPY trajectories.",
+    )
+    return parser
+
+
 if __name__ == "__main__":
-    survey_results = run_oneline_pipeline(
-        image_path="set_images/Sunflower/Sunflower.png",
-        output_path="sunflower_fig/",
-        accuracy_thresholds=[0.005, 0.01, 0.02, 0.04, 0.07],
-        n_samples=10000,
-        save_all_intermediaries=True,
+    matplotlib.use("Agg")
+    args = _build_cli().parse_args()
+    run_oneline_pipeline(
+        image_path=args.image_path,
+        output_path=args.output_dir,
+        accuracy_thresholds=args.accuracy_thresholds,
+        n_samples=args.n_samples,
+        save_all_intermediaries=args.save_all_intermediaries,
     )
