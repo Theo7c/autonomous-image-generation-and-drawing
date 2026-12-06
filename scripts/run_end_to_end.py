@@ -61,6 +61,9 @@ def run_end_to_end(
     n_samples: int = 10000,
     waypoints: int = 800,
     gif_frames: int = 90,
+    use_canny: bool = False,
+    canny_low: int | None = None,
+    canny_high: int | None = None,
 ) -> dict:
     out_root = Path(output_dir)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -94,11 +97,21 @@ def run_end_to_end(
 
         # Steps 1-3
         binary_mask, _, _ = load_and_scale_image(
-            str(resolved_img), input_stroke_width=stroke_w, target_stroke_width=stroke_w
+            str(resolved_img),
+            input_stroke_width=stroke_w,
+            target_stroke_width=stroke_w,
+            use_canny=use_canny,
+            canny_low=canny_low,
+            canny_high=canny_high,
         )
         skeleton = run_thinning(binary_mask, method="lee")
         base_graph, _, canvas_diag, _ = build_graph_from_image(
-            str(resolved_img), input_stroke_width=stroke_w, target_stroke_width=stroke_w
+            str(resolved_img),
+            input_stroke_width=stroke_w,
+            target_stroke_width=stroke_w,
+            use_canny=use_canny,
+            canny_low=canny_low,
+            canny_high=canny_high,
         )
         bridged = double_mst_bridging(base_graph, canvas_diag=canvas_diag)
         cpp = chinese_postman(bridged, canvas_diag=canvas_diag)
@@ -211,6 +224,13 @@ def _build_cli() -> argparse.ArgumentParser:
     parser.add_argument("--accuracy-target", type=float, default=None, help="Optional Hausdorff accuracy target.")
     parser.add_argument("--waypoints", type=int, default=800, help="Resampled 100 Hz waypoint count (default 800).")
     parser.add_argument("--gif-frames", type=int, default=90, help="Animated GIF frame count (default 90).")
+    parser.add_argument(
+        "--use-canny",
+        action="store_true",
+        help="Use bilateral filtering + Canny edge detection (for photos/logos).",
+    )
+    parser.add_argument("--canny-low", type=int, default=None, help="Optional lower Canny threshold.")
+    parser.add_argument("--canny-high", type=int, default=None, help="Optional upper Canny threshold.")
     parser.add_argument("-o", "--output-dir", default="outputs/e2e_run", help="Output directory.")
     return parser
 
@@ -228,4 +248,7 @@ if __name__ == "__main__":
         accuracy_target=cli.accuracy_target,
         waypoints=cli.waypoints,
         gif_frames=cli.gif_frames,
+        use_canny=cli.use_canny,
+        canny_low=cli.canny_low,
+        canny_high=cli.canny_high,
     )

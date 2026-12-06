@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 
 import matplotlib
@@ -18,6 +19,7 @@ from path_generation import (
     resample_polyline_uniform,
     run_oneline_pipeline,
 )
+from path_generation.graph_formulation import build_graph_from_image, load_and_scale_image
 
 
 def _create_synthetic_multi_component_sketch(save_path: Path) -> Path:
@@ -88,3 +90,34 @@ def test_reconstruct_for_k_values_and_percentiles() -> None:
     acc, idx = calc_metric(k_res[1]["reconstructed_z"], z, mtype="Accuracy")
     assert 0.0 <= acc <= 1.0
     assert len(idx) == 3
+
+
+def test_canny_edge_extraction(tmp_path: Path) -> None:
+    if importlib.util.find_spec("cv2") is None:
+        return
+
+    # Synthetic RGB photo-like image: filled shapes on a light gray background
+    img = Image.new("RGB", (320, 320), color=(230, 230, 230))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 40, 150, 160), fill=(60, 80, 120))
+    draw.ellipse((170, 130, 280, 250), fill=(180, 50, 50))
+    img_path = tmp_path / "canny_shapes.png"
+    img.save(img_path)
+
+    binary_mask, scale_factor, canvas_diag = load_and_scale_image(
+        str(img_path),
+        use_canny=True,
+    )
+    assert binary_mask.dtype == bool
+    assert np.any(binary_mask)
+    assert scale_factor == 1.0
+    assert canvas_diag > 0.0
+
+    graph, skeleton, diag, _ = build_graph_from_image(
+        str(img_path),
+        use_canny=True,
+    )
+    assert np.any(skeleton > 0)
+    assert diag > 0.0
+    assert graph.number_of_nodes() > 0
+    assert graph.number_of_edges() > 0

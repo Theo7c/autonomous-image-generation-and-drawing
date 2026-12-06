@@ -35,18 +35,27 @@ def load_and_scale_image(
     input_stroke_width: float = 10.0,
     target_stroke_width: float = 10.0,
     binarise_thresh: int = 128,
+    use_canny: bool = False,
+    canny_low: int | None = None,
+    canny_high: int | None = None,
+    min_contour_prop: float = 0.015,
 ) -> tuple[np.ndarray, float, float]:
     """
-    Loads a raster sketch, flattens any alpha channel onto white, binarises at
-    `binarise_thresh` (1 = foreground, 0 = background), crops tightly to the
-    active foreground bounding box (W x H, diagonal D = sqrt(W^2 + H^2)), and
-    optionally downscales thick strokes prior to thinning.
+    Loads a raster sketch or photograph, flattens any alpha channel onto white,
+    extracts foreground strokes via thresholding at `binarise_thresh` or Canny
+    edge detection (`use_canny=True`), crops tightly to the active foreground
+    bounding box (W x H, diagonal D = sqrt(W^2 + H^2)), and optionally downscales
+    thick strokes prior to thinning.
 
     Args:
         image_path: Path to the input raster image.
-        input_stroke_width: Estimated stroke thickness in pixels of the input.
-        target_stroke_width: Desired working stroke thickness before thinning.
-        binarise_thresh: Grayscale threshold T_bin in [0, 255] (default 128).
+        input_stroke_width: Estimated stroke thickness in pixels of the input (ignored if use_canny=True).
+        target_stroke_width: Desired working stroke thickness before thinning (ignored if use_canny=True).
+        binarise_thresh: Grayscale threshold T_bin in [0, 255] (default 128, ignored if use_canny=True).
+        use_canny: If True, uses bilateral filtering + Canny edge detection instead of thresholding.
+        canny_low: Optional lower hysteresis threshold for Canny (auto-computed from median if None).
+        canny_high: Optional upper hysteresis threshold for Canny (auto-computed from median if None).
+        min_contour_prop: Minimum contour arc length as a fraction of full-image diagonal when use_canny=True.
 
     Returns:
         Tuple of (padded_binary_mask, scale_factor, canvas_diagonal_D).
@@ -60,10 +69,45 @@ def load_and_scale_image(
             gray_img = img.convert("L")
         gray_arr = np.array(gray_img, dtype=np.uint8)
 
-    binary = gray_arr < binarise_thresh
-    # Ensure dark-on-light convention (foreground strokes are minority pixels)
-    if np.sum(binary) > binary.size / 2:
-        binary = ~binary
+    if use_canny:
+        try:
+            import cv2
+        except ImportError as exc:
+            raise ImportError(
+                "OpenCV ('opencv-python') is required when use_canny=True. "
+                "Install it with: pip install opencv-python"
+            ) from exc
+
+        # 1. Edge-preserving bilateral filter suppresses texture noise without blurring contours
+        smooth = cv2.bilateralFilter(gray_arr, d=7, sigmaColor=50, sigmaSpace=50)
+
+        # 2. Automatic median-based Canny thresholds if not explicitly overridden
+        if canny_low is None or canny_high is None:
+            med = float(np.median(smooth))
+            canny_low = int(max(10, 0.66 * med))
+            canny_high = int(min(255, 1.33 * med))
+
+        edges = cv2.Canny(smooth, canny_low, canny_high)
+
+        # 3. Bridge 1-pixel Canny breaks so strokes stay unified for MST bridging
+        kernel = np.ones((3, 3), dtype=np.uint8)
+        edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
+
+        # 4. Prune short noise contours before cropping & thinning
+        full_diag = float(np.hypot(*edges.shape))
+        min_arc = min_contour_prop * full_diag
+        contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        clean_edges = np.zeros_like(edges)
+        for cnt in contours:
+            if cv2.arcLength(cnt, closed=False) >= min_arc:
+                cv2.drawContours(clean_edges, [cnt], -1, 255, thickness=1)
+
+        binary = clean_edges > 0
+    else:
+        binary = gray_arr < binarise_thresh
+        # Ensure dark-on-light convention (foreground strokes are minority pixels)
+        if np.sum(binary) > binary.size / 2:
+            binary = ~binary
 
     active_coords = np.argwhere(binary)
     if len(active_coords) == 0:
@@ -77,7 +121,12 @@ def load_and_scale_image(
     height_orig, width_orig = cropped.shape
     canvas_diag = float(np.hypot(height_orig, width_orig))
 
-    downsample = max(1.0, float(input_stroke_width) / max(1.0, float(target_stroke_width)))
+    # Canny edges are already 1px wide, so skip stroke-width downsampling
+    downsample = (
+        1.0
+        if use_canny
+        else max(1.0, float(input_stroke_width) / max(1.0, float(target_stroke_width)))
+    )
     if downsample > 1.05:
         height_work = max(3, int(round(height_orig / downsample)))
         width_work = max(3, int(round(width_orig / downsample)))
@@ -781,6 +830,9 @@ def build_graph_from_image(
     input_stroke_width: float = 10.0,
     target_stroke_width: float = 10.0,
     binarise_thresh: int = 128,
+    use_canny: bool = False,
+    canny_low: int | None = None,
+    canny_high: int | None = None,
     d_euclid_prop: float = 0.008,
     d_edge_factor: float = 2.5,
     rdp_epsilon_prop: float = 0.001,
@@ -795,17 +847,20 @@ def build_graph_from_image(
 ) -> tuple[nx.MultiGraph, np.ndarray, float, float]:
     """
     Executes the full Step 1 pipeline (Report Section 2.1):
-      1. Binarisation at T_bin = 128 and active bounding-box cropping (diagonal D).
+      1. Binarisation at T_bin = 128 (or Canny edge detection) and active bounding-box cropping (diagonal D).
       2. Medial-axis thinning via Lee's algorithm.
       3. Rutovitz crossing-number classification X(p) and medoid clustering (0.008 * D).
       4. Lossless 8-connected tracing and RDP decimation (epsilon_RDP = 0.001 * D).
       5. Close-junction contraction (0.02 * D) and whisker/noise pruning (0.01 * D, 0.015 * D).
 
     Args:
-        image_path: Path to input sketch image.
-        input_stroke_width: Estimated stroke thickness in pixels.
-        target_stroke_width: Working stroke thickness before thinning.
-        binarise_thresh: Grayscale binarisation threshold T_bin.
+        image_path: Path to input sketch or photograph image.
+        input_stroke_width: Estimated stroke thickness in pixels (ignored if use_canny=True).
+        target_stroke_width: Working stroke thickness before thinning (ignored if use_canny=True).
+        binarise_thresh: Grayscale binarisation threshold T_bin (ignored if use_canny=True).
+        use_canny: If True, uses bilateral filtering + Canny edge detection instead of thresholding.
+        canny_low: Optional lower hysteresis threshold for Canny.
+        canny_high: Optional upper hysteresis threshold for Canny.
         d_euclid_prop: Vertex merge radius as a fraction of diagonal D (0.008).
         d_edge_factor: Multiplier on d_euclid for junction contraction (2.5 -> 0.020 * D).
         rdp_epsilon_prop: RDP tolerance as a fraction of diagonal D (0.001).
@@ -826,6 +881,10 @@ def build_graph_from_image(
         input_stroke_width=input_stroke_width,
         target_stroke_width=target_stroke_width,
         binarise_thresh=binarise_thresh,
+        use_canny=use_canny,
+        canny_low=canny_low,
+        canny_high=canny_high,
+        min_contour_prop=min_comp_prop,
     )
     if binary_save_path:
         save_binary_or_skeleton_image(binary_mask, binary_save_path, label="binary mask")

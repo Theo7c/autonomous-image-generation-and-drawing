@@ -184,6 +184,9 @@ def run_oneline_pipeline(
     input_stroke_width: float = 10.0,
     target_stroke_width: float = 10.0,
     binarise_thresh: int = 128,
+    use_canny: bool = False,
+    canny_low: int | None = None,
+    canny_high: int | None = None,
     rdp_epsilon_prop: float = 0.001,
     d_euclid_prop: float = 0.008,
     d_edge_factor: float = 2.5,
@@ -241,9 +244,12 @@ def run_oneline_pipeline(
         mirror_path: If True, mirrors the polyline before resampling.
         max_frequency_cutoff: Optional upper bound on DFT cutoff K.
         gibbs_window: Local backwards search window for Gibbs ripples.
-        input_stroke_width: Estimated input stroke thickness in pixels.
-        target_stroke_width: Working stroke thickness prior to thinning.
-        binarise_thresh: Grayscale threshold T_bin (default 128).
+        input_stroke_width: Estimated input stroke thickness in pixels (ignored if use_canny=True).
+        target_stroke_width: Working stroke thickness prior to thinning (ignored if use_canny=True).
+        binarise_thresh: Grayscale threshold T_bin (default 128, ignored if use_canny=True).
+        use_canny: If True, uses bilateral filtering + Canny edge detection instead of thresholding.
+        canny_low: Optional lower hysteresis threshold for Canny (auto-computed from median if None).
+        canny_high: Optional upper hysteresis threshold for Canny (auto-computed from median if None).
         rdp_epsilon_prop: RDP tolerance fraction of diagonal D (0.001).
         d_euclid_prop: Vertex merge radius fraction of D (0.008).
         d_edge_factor: Multiplier on d_euclid for junction contraction (2.5 -> 0.02 * D).
@@ -328,6 +334,9 @@ def run_oneline_pipeline(
         input_stroke_width=input_stroke_width,
         target_stroke_width=target_stroke_width,
         binarise_thresh=binarise_thresh,
+        use_canny=use_canny,
+        canny_low=canny_low,
+        canny_high=canny_high,
         d_euclid_prop=d_euclid_prop,
         d_edge_factor=d_edge_factor,
         rdp_epsilon_prop=rdp_epsilon_prop,
@@ -352,7 +361,7 @@ def run_oneline_pipeline(
         saved_files["rdp_simplified"] = rdp_g_path
 
     if base_graph.number_of_nodes() == 0 or base_graph.number_of_edges() == 0:
-        raise ValueError("Extracted base graph is empty. Check image_path and binarise_thresh.")
+        raise ValueError("Extracted base graph is empty. Check image_path, use_canny, or binarise_thresh.")
 
     if save_base_graph:
         base_g_path = str(inter_dir / f"{stem}_06_refined_base_graph.png")
@@ -557,6 +566,13 @@ def _build_cli() -> argparse.ArgumentParser:
     )
     parser.add_argument("--n-samples", type=int, default=10000, help="Uniform resampling count N.")
     parser.add_argument(
+        "--use-canny",
+        action="store_true",
+        help="Use bilateral filtering + Canny edge detection (for photos/logos).",
+    )
+    parser.add_argument("--canny-low", type=int, default=None, help="Optional lower Canny threshold.")
+    parser.add_argument("--canny-high", type=int, default=None, help="Optional upper Canny threshold.")
+    parser.add_argument(
         "--save-all-intermediaries",
         action="store_true",
         help="Save all intermediate diagnostic figures, SVG, and NPY trajectories.",
@@ -572,5 +588,8 @@ if __name__ == "__main__":
         output_path=args.output_dir,
         accuracy_thresholds=args.accuracy_thresholds,
         n_samples=args.n_samples,
+        use_canny=args.use_canny,
+        canny_low=args.canny_low,
+        canny_high=args.canny_high,
         save_all_intermediaries=args.save_all_intermediaries,
     )
