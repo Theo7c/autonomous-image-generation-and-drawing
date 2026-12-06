@@ -1,6 +1,13 @@
+[← Back to Project README](../README.md)
+
 # Dual-Shoulder 5-Bar Drawing Robot — Physical Hardware Architecture
 
-This document captures the physical mechanical layout, electronics BOM, sensor wiring, and bring-up plan for the **2-DOF Dual-Shoulder 5-Bar Planar Parallel Drawing Robot** with **self-contained ultrasonic Time-of-Flight (ToF) pen localization**.
+This document captures the physical mechanical layout, electronics Bill of Materials (BOM), sensor wiring, and bring-up plan for the **2-DOF Dual-Shoulder 5-Bar Planar Parallel Drawing Robot** with **self-contained ultrasonic Time-of-Flight (ToF) pen localization**.
+
+<p align="center">
+  <img src="assets/five_bar_snapshot.png" width="46%" alt="Dual-Shoulder 5-Bar Robot Linkage & Ultrasonic ToF Rays" />
+  <img src="assets/sensor_fusion_benchmark.png" width="52%" alt="6-State Multi-Rate Kalman Filter + PID Sensor Fusion Benchmark" />
+</p>
 
 ---
 
@@ -28,17 +35,60 @@ Moving from coaxial shoulders to two separate shoulder mounts transforms the rob
 
 ---
 
-## 2. Mechanical Hardware & Assembly
+## 2. Mechanical Hardware & Bill of Materials (BOM)
 
 - **Baseboard & Paper Stops**: Rigid wooden or acrylic base plate holding both shoulder brackets at $(\pm 50, 0)\text{ mm}$, both ultrasonic RX mounts at $(\pm 100, 0)\text{ mm}$, and physical alignment stops for an A4 sheet ($297 \times 210\text{ mm}$) offset forward along $+Y$.
 - **Passive Joints**: Two **F685ZZ** flanged ball bearings pressed back-to-back into each passive elbow and the shared distal pen carriage for zero-play planar rotation.
 - **Pen Z-Compliance Carriage**: $3\text{ mm}$ steel guide rod (holding the pen) sliding inside a $4\text{ mm}$ OD brass tube with a light compression spring ($\sim 5\text{ mm}$ vertical travel) to maintain steady nib contact pressure across uneven paper.
+
+| Subsystem | Component | Qty | Specification / Interface | Role |
+| :--- | :--- | :---: | :--- | :--- |
+| **Actuation** | Feetech STS3215 Serial Bus Servo | 2 | 12 V, 12-bit magnetic encoder (4096 ticks/rev) | Left (`ID 2`) & Right (`ID 1`) shoulder actuators |
+| **Servo Bus** | Waveshare Bus Servo Adapter (A) | 1 | USB-UART half-duplex TTL bus | Host-to-STS3215 command & 100 Hz encoder feedback |
+| **Power** | 12 V DC Power Supply | 1 | $\ge 3\text{ A}$ regulated DC | Dedicated motor power rail |
+| **Localization** | HC-SR04 Ultrasonic Module | 3 | 5 V, 40 Hz ping (`#0` TX on pen, `#1/#2` RX on base) | One-way Time-of-Flight trilateration |
+| **Thermal Comp.** | DS18B20 Temperature Sensor | 1 | 3.3 V 1-Wire + $4.7\text{ k}\Omega$ pull-up | Ambient $T$ for $c(T) = 331.3 + 0.606 T$ |
+| **Microcontroller** | ESP32-DevKitC | 1 | 3.3 V GPIO interrupts + USB Serial | Ultrasonic trigger, echo timing & temp readout |
+| **Conditioning** | $1\text{ k}\Omega$ & $2\text{ k}\Omega$ Resistors | 2 sets | $5\text{ V} \to 3.3\text{ V}$ voltage dividers | Level-shift $\text{RX}_L / \text{RX}_R$ `ECHO` lines |
+| **Bearings & Z-Axis** | F685ZZ Flanged Bearings + 3 mm Rod / 4 mm Brass Tube | 6+ | Back-to-back passive elbows + spring-loaded pen holder | Zero-play planar joints & compliant nib contact |
+| **Tether** | 30 AWG Silicone Wire | 1 pair | Ultra-flexible twisted pair | Lightweight TX capsule feed to pen carriage |
 
 ---
 
 ## 3. Electronics & Self-Contained Sensing (All PCBs on Base)
 
 All heavy PCBs remain stationary on the base plate so the moving linkage stays lightweight and fast:
+
+```mermaid
+flowchart LR
+    HOST["Host PC / ROS 2<br/>(6-State KF + PID @ 100 Hz)"]
+
+    subgraph SERVO["Servo Bus (12 V / UART)"]
+        ADAPT["Waveshare Bus<br/>Servo Adapter A"]
+        SR["STS3215 ID 1 (Right)<br/>(+50, 0) mm"]
+        SL["STS3215 ID 2 (Left)<br/>(-50, 0) mm"]
+        ADAPT <-->|"Half-Duplex<br/>100 Hz Ticks"| SR
+        ADAPT <-->|"Half-Duplex<br/>100 Hz Ticks"| SL
+    end
+
+    subgraph TOF["Self-Contained Ultrasonic ToF (40 Hz)"]
+        ESP["ESP32-DevKitC<br/>(3.3 V Logic)"]
+        TX["HC-SR04 #0 TX Capsule<br/>(On Pen Carriage)"]
+        RXL["HC-SR04 #1 RX_L<br/>(-100, 0) mm"]
+        RXR["HC-SR04 #2 RX_R<br/>(+100, 0) mm"]
+        TEMP["DS18B20 Sensor<br/>(GPIO 4)"]
+
+        ESP -->|"GPIO 25 TRIG<br/>(Parallel)"| TX
+        TX -.->|"40 kHz Acoustic<br/>Ranges r_L, r_R"| RXL
+        TX -.->|"40 kHz Acoustic<br/>Ranges r_L, r_R"| RXR
+        RXL -->|"ECHO via 1k/2k<br/>GPIO 26"| ESP
+        RXR -->|"ECHO via 1k/2k<br/>GPIO 27"| ESP
+        TEMP -->|"1-Wire<br/>Ambient T"| ESP
+    end
+
+    HOST <-->|"USB-UART<br/>p_cmd / q_enc"| ADAPT
+    ESP -->|"USB Serial<br/>40 Hz (r_L, r_R, T)"| HOST
+```
 
 ### Actuators & Encoders
 - **2× Feetech STS3215** serial bus servos ($12\text{ V}$, $\ge 3\text{ A}$ DC supply via **Waveshare Bus Servo Adapter A**).
